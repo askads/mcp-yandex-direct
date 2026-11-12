@@ -8,6 +8,7 @@ import {
   DirectRateLimitError,
   DirectServerError,
   DirectUnavailableError,
+  ReportQueueFullError,
   YandexDirectError,
 } from "./types.js";
 import { DEFAULT_PAGE_LIMIT, isReadMethod } from "./tools/util.js";
@@ -44,6 +45,8 @@ export interface ReportOptions {
   processingMode?: "auto" | "online" | "offline";
   returnMoneyInMicros?: boolean;
   maxPolls?: number;
+  /** End-to-end deadline of this report; defaults to {@link REPORT_DEADLINE_MS}. */
+  deadlineMs?: number;
 }
 
 /** API error codes that are transient and worth retrying: 52 = try again later, 506 = request rate exceeded. */
@@ -72,8 +75,24 @@ const METHOD_RATE_JITTER = 0.2;
 
 /** End-to-end deadline of one call() — all of its waits, backoffs included, must fit. */
 const CALL_DEADLINE_MS = 90_000;
-/** End-to-end deadline of one report(), polls and waits included. */
-const REPORT_DEADLINE_MS = 180_000;
+/**
+ * End-to-end deadline of one report(), polls and waits included. Kept under 100 s: a remote
+ * gateway answers a tool call with one JSON body and no progress, and a proxy in front of it
+ * (Cloudflare) drops a request silent for 100 s — the caller then never sees the "repeat the
+ * same call" text. A report not ready by then takes minutes, and the repeat picks it up.
+ */
+export const REPORT_DEADLINE_MS = 90_000;
+/** Reports error code 9000 = the user's offline queue (5 reports) is full. */
+const REPORT_QUEUE_FULL_CODE = 9000;
+/** Pause before re-sending a report the full queue refused. */
+const REPORT_QUEUE_WAIT_MS = 15_000;
+/** A replay is only worth sending with at least this much of the deadline left for it. */
+const REPORT_MIN_ATTEMPT_MS = 5_000;
+/** What to do about a report that is (or may be) still generating when the call ends. */
+const REPORT_REPEAT_HINT =
+  "Повторите этот же вызов с теми же параметрами через 30–60 с: он подхватит уже заказанный " +
+  "отчёт, а не поставит в очередь новый. Параметры не менять и другие отчёты до тех пор не " +
+  "запускать: в очереди Яндекса помещается 5 отчётов на пользователя.";
 
 /** Hard row cap for getAll so a runaway full-export can't exhaust memory/context. */
 export const GETALL_MAX_ROWS = 100_000;
@@ -601,7 +620,8 @@ export class YandexDirectClient {
     let lastText = "";
     let refreshed = false;
     let polls = 0;
-    const rate = new MethodRateBudget("reports", REPORT_DEADLINE_MS);
+    let transportFailures = 0;
+    const rate = new MethodRateBudget("reports", opts.deadlineMs ?? REPORT_DEADLINE_MS);
     const paceLeft = this.lastReportAt + this.reportPaceMs - Date.now();
     if (paceLeft > 0) {
       await wait(paceLeft, (left) => `Пауза перед отчётом по лимиту частоты Яндекса: ${left} с`);
@@ -616,16 +636,37 @@ export class YandexDirectClient {
       // Headers are rebuilt per poll so the token is resolved through the
       // TokenStore each time: a missing token raises AuthRequiredError before
       // the first fetch, and a re-minted token is picked up on replay.
-      const { res, text } = await this.fetchWithTimeout(
-        url,
-        {
-          method: "POST",
-          headers: await this.headers(extraHeaders),
-          body: JSON.stringify({ params }),
-        },
-        "reports",
-        rate,
-      );
+      let res: Response;
+      let text: string;
+      try {
+        ({ res, text } = await this.fetchWithTimeout(
+          url,
+          {
+            method: "POST",
+            headers: await this.headers(extraHeaders),
+            body: JSON.stringify({ params }),
+          },
+          "reports",
+          rate,
+        ));
+      } catch (err) {
+        if (err instanceof AuthRequiredError || err instanceof OperationCancelledError) throw err;
+        // A report is a read and its name is stable, so the same request is safe to replay:
+        // Direct answers it with the report already ordered, if the lost request got that far.
+        const pause = Math.max(this.backoffMs(transportFailures), rate.intervalMs);
+        if (transportFailures < this.maxRetries && rate.fits(pause + REPORT_MIN_ATTEMPT_MS)) {
+          transportFailures++;
+          await wait(pause, (left) => `Яндекс Директ не ответил на запрос отчёта — повтор через ${left} с`);
+          attempt--;
+          continue;
+        }
+        // fetch's own failure keeps its class and cause: telemetry and fail() read them.
+        if (!(err instanceof Error) || !/превысил таймаут/.test(err.message)) throw err;
+        throw new Error(
+          `${err.message} (запросов: ${polls}, прошло ${Math.round(rate.elapsedMs / 1000)} с). ` +
+            `Отчёт мог успеть встать в очередь. ${REPORT_REPEAT_HINT}`,
+        );
+      }
       lastStatus = res.status;
       lastText = text;
 
@@ -673,6 +714,17 @@ export class YandexDirectClient {
           continue;
         }
         rate.reset();
+        // Code 9000: nothing was queued. Reports finishing meanwhile free a slot, so wait and
+        // replay while the deadline allows.
+        if (parsed.error.error_code === REPORT_QUEUE_FULL_CODE) {
+          const pause = Math.max(REPORT_QUEUE_WAIT_MS, rate.intervalMs);
+          if (!rate.fits(pause + REPORT_MIN_ATTEMPT_MS)) {
+            throw new ReportQueueFullError(parsed.error, rate.elapsedMs);
+          }
+          await wait(pause, (left) => `Очередь отчётов Яндекс Директа заполнена — повтор через ${left} с`);
+          attempt--;
+          continue;
+        }
         // Reports answers a dead stored token with the same code 53 — one silent
         // re-mint + replay, without spending the poll budget on it.
         if (parsed.error.error_code === AUTH_ERROR_CODE) {
@@ -703,9 +755,8 @@ export class YandexDirectClient {
     }
     throw new Error(
       `Отчёт не был готов за ${Math.round(rate.elapsedMs / 1000)} с; опросов: ${polls}, ` +
-        `последний HTTP ${lastStatus}. Отчёт продолжает формироваться у Яндекса — ` +
-        "повторите тот же запрос через минуту с теми же параметрами: он подхватит этот отчёт, " +
-        "а не поставит в очередь новый.",
+        `последний HTTP ${lastStatus}. Это не сбой: отчёт стоит в очереди Яндекса и продолжает ` +
+        `формироваться. ${REPORT_REPEAT_HINT}`,
     );
   }
 }

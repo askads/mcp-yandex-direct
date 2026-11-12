@@ -115,6 +115,27 @@ export class DirectRateLimitError extends YandexDirectError {
 }
 
 /**
+ * Code 9000 from Reports: the user's offline queue (5 reports) stayed full for the whole call.
+ * Still a {@link YandexDirectError} with the code at the head; the text adds what frees the
+ * queue, because the usual reaction — another request with other params — only refills it.
+ */
+export class ReportQueueFullError extends YandexDirectError {
+  constructor(err: ApiError, waitedMs: number) {
+    super(err);
+    this.name = "ReportQueueFullError";
+    const reqId = err.request_id ? ` (request_id: ${err.request_id})` : "";
+    const detail = err.error_detail ? `: ${err.error_detail}` : "";
+    this.message =
+      `[${err.error_code}] ${err.error_string}${detail} — очередь офлайн-отчётов Яндекса заполнена ` +
+      `(не больше 5 на пользователя) и за ${Math.round(waitedMs / 1000)} с не освободилась. ` +
+      "Новые отчёты сейчас не запускать и параметры не менять: каждый новый набор параметров — " +
+      "ещё один отчёт в очереди. Повторить этот же вызов через 1–2 минуты; отчёты запрашивать " +
+      "по одному, не параллельно." +
+      reqId;
+  }
+}
+
+/**
  * Code 53 on a request that carried Client-Login. Direct answers "this token may not act for
  * that login" with the same 53 as a dead token (an unknown login gets 8800 instead), so the
  * message names both causes and the cheap way to tell them apart — never the failure of a

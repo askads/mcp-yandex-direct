@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { YandexDirectClient } from "../client.js";
+import { REPORT_DEADLINE_MS, type YandexDirectClient } from "../client.js";
 import { fail, isoDate, ok, READ_ONLY, reportName, toMicros } from "./util.js";
 import { aggregateReport, countDataRows, MAX_TOP_N, truncateTsv } from "./statistics.aggregate.js";
 import { compareReports, TIME_FIELDS } from "./statistics.compare.js";
@@ -326,15 +326,18 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
 
         if (compareTo) {
           // Two Reports tasks, one after the other (client.report keeps the pace between them).
+          const started = Date.now();
           const currentTsv = await client.report(params);
           const previous = {
             ...request,
             SelectionCriteria: { ...selection, DateFrom: compareTo.dateFrom, DateTo: compareTo.dateTo },
           };
-          const previousTsv = await client.report({
-            ...previous,
-            ReportName: reportName(`mcp-${type}-compare`, previous),
-          });
+          // Both reports share one deadline; the second always gets time to be ordered, so a
+          // repeat of the call finds the first ready and this one already in the queue.
+          const previousTsv = await client.report(
+            { ...previous, ReportName: reportName(`mcp-${type}-compare`, previous) },
+            { deadlineMs: Math.max(REPORT_DEADLINE_MS - (Date.now() - started), 10_000) },
+          );
           return ok(
             compareReports(
               currentTsv,

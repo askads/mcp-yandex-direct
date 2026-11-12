@@ -15,6 +15,7 @@ import {
   DirectRateLimitError,
   DirectServerError,
   DirectUnavailableError,
+  ReportQueueFullError,
   YandexDirectError,
 } from "./types.js";
 
@@ -644,10 +645,10 @@ test("report(): a budget spent by the poll wait ends as not ready, not as a miss
     clock += ms + 1;
   };
   let calls = 0;
-  // The first answer comes at 170 s; the 10 s retryIn still fits the 180 s budget exactly.
+  // The first answer comes at 80 s; the 10 s retryIn still fits the 90 s budget exactly.
   const mock = mockFetch(() => {
     calls++;
-    clock += 170_000;
+    clock += 80_000;
     return new Response("", { status: 202, headers: { retryIn: "10" } });
   });
   try {
@@ -655,7 +656,7 @@ test("report(): a budget spent by the poll wait ends as not ready, not as a miss
     await assert.rejects(
       () => client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }),
       (e: Error) => {
-        assert.match(e.message, /^Отчёт не был готов за 180 с; опросов: 1, последний HTTP 202/);
+        assert.match(e.message, /^Отчёт не был готов за 90 с; опросов: 1, последний HTTP 202/);
         assert.doesNotMatch(e.message, /не уложился/);
         return true;
       },
@@ -1414,6 +1415,180 @@ test("call() stops retrying once the next backoff would overrun the deadline", a
   } finally {
     Date.now = realNow;
     sleep.restore();
+    mock.restore();
+  }
+});
+
+/** A fetch that never answers the first `hangs` requests (until aborted), then delegates. */
+function hangingFetch(hangs: number, then: () => Response) {
+  const original = globalThis.fetch;
+  const bodies: string[] = [];
+  globalThis.fetch = ((_url: unknown, init: unknown) => {
+    const i = init as RequestInit;
+    bodies.push(String(i.body));
+    if (bodies.length > hangs) return Promise.resolve(then());
+    return new Promise((_resolve, reject) => {
+      (i.signal as AbortSignal).addEventListener("abort", () =>
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+      );
+    });
+  }) as typeof fetch;
+  return {
+    bodies,
+    restore() {
+      globalThis.fetch = original;
+    },
+  };
+}
+
+function queueFull(): Response {
+  return new Response(
+    JSON.stringify({
+      error: {
+        error_code: "9000",
+        error_string: "Превышено ограничение на размер очереди",
+        error_detail: "5 отчетов ожидают формирования в режиме офлайн. Дождитесь завершения формирования",
+        request_id: "Q1",
+      },
+    }),
+    { status: 400 },
+  );
+}
+
+test("report() replays the same request after a hung one instead of failing the call", async () => {
+  const tsv = "Clicks\n1\n";
+  const mock = hangingFetch(1, () => new Response(tsv, { status: 200 }));
+  const sleep = fakeSleep();
+  const notes: string[] = [];
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true, timeoutMs: 10 });
+    const out = await runOperation({ progress: (m: string) => notes.push(m) }, () =>
+      client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT", ReportName: "mcp-x" }),
+    );
+    assert.equal(out, tsv);
+    assert.equal(mock.bodies.length, 2);
+    // Same name and params, or Direct would order a second report.
+    assert.equal(mock.bodies[1], mock.bodies[0]);
+    assert.match(notes[0], /не ответил на запрос отчёта — повтор через \d+ с/);
+  } finally {
+    sleep.restore();
+    mock.restore();
+  }
+});
+
+test("report() replays after a network error too", async () => {
+  let calls = 0;
+  const mock = mockFetch(() => {
+    if (++calls === 1) throw new TypeError("fetch failed");
+    return new Response("Clicks\n1\n", { status: 200 });
+  });
+  const sleep = fakeSleep();
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true });
+    assert.equal(await client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }), "Clicks\n1\n");
+    assert.equal(calls, 2);
+  } finally {
+    sleep.restore();
+    mock.restore();
+  }
+});
+
+test("report(): requests that keep hanging end with the timeout and the repeat-the-same-call hint", async () => {
+  const mock = hangingFetch(Infinity, () => new Response("", { status: 200 }));
+  const sleep = fakeSleep();
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true, timeoutMs: 10, maxRetries: 1 });
+    await assert.rejects(
+      () => client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }),
+      (e: Error) => {
+        assert.match(e.message, /^Запрос к "reports" превысил таймаут 10 мс \(запросов: 2, прошло \d+ с\)/);
+        assert.match(e.message, /Повторите этот же вызов с теми же параметрами/);
+        return true;
+      },
+    );
+    assert.equal(mock.bodies.length, 2);
+  } finally {
+    sleep.restore();
+    mock.restore();
+  }
+});
+
+test("report() waits for a slot when the offline queue is full (code 9000) and replays", async () => {
+  const tsv = "Clicks\n1\n";
+  let calls = 0;
+  const mock = mockFetch(() => (++calls === 1 ? queueFull() : new Response(tsv, { status: 200 })));
+  const sleep = fakeSleep();
+  const notes: string[] = [];
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true });
+    const out = await runOperation({ progress: (m: string) => notes.push(m) }, () =>
+      client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }, { maxPolls: 1 }),
+    );
+    assert.equal(out, tsv);
+    assert.equal(calls, 2);
+    assert.equal(sleep.waits.reduce((a, b) => a + b, 0), 15_000);
+    assert.match(notes[0], /Очередь отчётов Яндекс Директа заполнена — повтор через 15 с/);
+  } finally {
+    sleep.restore();
+    mock.restore();
+  }
+});
+
+test("report(): a queue that stays full ends as code 9000 with what to do, within the deadline", async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const original = timing.sleep;
+  timing.sleep = async (ms: number) => {
+    clock += ms;
+  };
+  let calls = 0;
+  const mock = mockFetch(() => {
+    calls++;
+    return queueFull();
+  });
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true });
+    await assert.rejects(
+      () => client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }),
+      (e: unknown) => {
+        assert.ok(e instanceof ReportQueueFullError && e instanceof YandexDirectError);
+        assert.equal(e.code, 9000);
+        assert.match(e.message, /^\[9000\] Превышено ограничение на размер очереди: 5 отчетов/);
+        assert.match(e.message, /за 75 с не освободилась/);
+        assert.match(e.message, /параметры не менять/);
+        assert.match(e.message, /по одному, не параллельно\. \(request_id: Q1\)$/);
+        return true;
+      },
+    );
+    // 0, 15 … 75 s: a sixth wait would leave no time for the request after it.
+    assert.equal(calls, 6);
+  } finally {
+    Date.now = realNow;
+    timing.sleep = original;
+    mock.restore();
+  }
+});
+
+test("report(): deadlineMs replaces the default deadline", async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const original = timing.sleep;
+  timing.sleep = async (ms: number) => {
+    clock += ms + 1;
+  };
+  const mock = mockFetch(() => new Response("", { status: 202, headers: { retryIn: "10" } }));
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true });
+    await assert.rejects(
+      () => client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }, { deadlineMs: 10_000 }),
+      /Отчёт не был готов за 10 с; опросов: 1, последний HTTP 202\. Это не сбой/,
+    );
+    assert.equal(mock.calls.length, 1);
+  } finally {
+    Date.now = realNow;
+    timing.sleep = original;
     mock.restore();
   }
 });
