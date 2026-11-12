@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { YandexDirectClient } from "../client.js";
-import { AD_ID_HINT, adId, buildPage, compact, fail, NO_SELECTION, MAX_TOOL_LIMIT, ok, okOrPartial, READ_ONLY, WRITE_CREATE, WRITE_DELETE, WRITE_UPDATE } from "./util.js";
+import { AD_ID_HINT, adId, buildPage, compact, fail, lenientEnumArray, NO_SELECTION, MAX_TOOL_LIMIT, ok, okOrPartial, READ_ONLY, WRITE_CREATE, WRITE_DELETE, WRITE_UPDATE } from "./util.js";
 
 const AD_STATES = ["ON", "OFF", "SUSPENDED", "OFF_BY_MONITORING", "ARCHIVED"] as const;
 const AD_STATUSES = ["ACCEPTED", "DRAFT", "MODERATION", "PREACCEPTED", "REJECTED"] as const;
@@ -45,6 +45,20 @@ const RESPONSIVE_AD_FIELDS = [
 
 const DEFAULT_FIELDS = ["Id", "AdGroupId", "CampaignId", "Status", "State", "Type"];
 
+const STATE_ALIASES = { ACTIVE: "ON", ENABLED: "ON", RUNNING: "ON", PAUSED: "SUSPENDED", STOPPED: "SUSPENDED", ARCHIVE: "ARCHIVED" } as const;
+const STATUS_ALIASES = {
+  APPROVED: "ACCEPTED", PENDING: "MODERATION", ON_MODERATION: "MODERATION", IN_MODERATION: "MODERATION",
+  DECLINED: "REJECTED",
+} as const;
+const FIELD_ALIASES = {
+  TextAd: ["Title", "Title2", "Text", "Href"], Headline: "Title", Title1: "Title", Description: "Text",
+  Url: "Href", Link: "Href", Image: "AdImageHash", ImageHash: "AdImageHash", Sitelinks: "SitelinkSetId",
+  AdId: "Id", StatusModeration: "Status", ModerationStatus: "Status",
+} as const;
+const FIELD_HINT =
+  "Названия кампаний и групп отдают list_campaigns и list_ad_groups, показы и клики — get_statistics; " +
+  "поля нетекстовых объявлений (TextImageAd, DynamicTextAd, …) — raw_request (ads.get).";
+
 export function registerAdTools(server: McpServer, client: YandexDirectClient): void {
   server.registerTool(
     "list_ads",
@@ -59,10 +73,9 @@ export function registerAdTools(server: McpServer, client: YandexDirectClient): 
         campaignIds: z.array(z.number().int()).optional().describe("Фильтр по id кампаний."),
         adGroupIds: z.array(z.number().int()).optional().describe("Фильтр по id групп объявлений."),
         ids: z.array(adId()).optional().describe(`Фильтр по id объявлений. ${AD_ID_HINT}`),
-        states: z.array(z.enum(AD_STATES)).optional().describe("Фильтр по состояниям объявлений."),
-        statuses: z.array(z.enum(AD_STATUSES)).optional().describe("Фильтр по статусам модерации."),
-        fieldNames: z
-          .array(z.enum([...AD_FIELDS, ...TEXT_AD_FIELDS]))
+        states: lenientEnumArray(AD_STATES, { aliases: STATE_ALIASES }).optional().describe("Фильтр по состояниям объявлений."),
+        statuses: lenientEnumArray(AD_STATUSES, { aliases: STATUS_ALIASES }).optional().describe("Фильтр по статусам модерации."),
+        fieldNames: lenientEnumArray([...AD_FIELDS, ...TEXT_AD_FIELDS], { aliases: FIELD_ALIASES, hint: FIELD_HINT })
           .optional()
           .describe(
             "Какие поля объявления вернуть; без параметра — Id, AdGroupId, CampaignId, Status, State, Type. Тексты и ссылки (Title, Title2, Text, Href, …) приходят в объекте TextAd. Если переданы только они, в запрос добавляется Id: API не принимает пустой список полей объявления.",
