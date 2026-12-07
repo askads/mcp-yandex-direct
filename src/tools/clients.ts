@@ -172,8 +172,10 @@ async function fetchClientStats(client: YandexDirectClient, login: string, perio
     IncludeVAT: "YES",
     IncludeDiscount: "NO",
   };
+  // Code 9000 is not waited out: reports go one client after another, so a wait per client
+  // would add up to minutes. The jammed client gets statsError, the rest still get theirs.
   const tsv = await withClientLogin(login, () =>
-    client.report({ ...request, ReportName: reportName(`mcp-overview-${period}`, request) }),
+    client.report({ ...request, ReportName: reportName(`mcp-overview-${period}`, request) }, { waitForQueue: false }),
   );
   return parseAccountTotals(tsv);
 }

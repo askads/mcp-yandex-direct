@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { compareReports } from "./statistics.compare.js";
 import { registerStatisticsTools, REPORT_FIELDS } from "./statistics.js";
 import { METRIC_FIELDS } from "./statistics.aggregate.js";
+import { REPORT_DEADLINE_MS } from "../client.js";
 
 const FIELDS = ["CampaignId", "CampaignName", "Impressions", "Clicks", "Cost", "Ctr"];
 const HEADER = FIELDS.join("\t");
@@ -80,15 +81,17 @@ type Handler = (args: Record<string, unknown>) => Promise<{ content: { text: str
 
 function harness() {
   const calls: any[] = [];
+  const options: any[] = [];
   const tools: Record<string, Handler> = {};
   const client = {
-    report: async (params: any) => {
+    report: async (params: any, opts?: any) => {
       calls.push(params);
+      options.push(opts);
       return params.SelectionCriteria.DateFrom === OCT.dateFrom ? CUR : PREV;
     },
   };
   registerStatisticsTools({ registerTool: (n: string, _c: unknown, h: Handler) => (tools[n] = h) } as never, client as never);
-  return { calls, run: tools.get_statistics };
+  return { calls, options, run: tools.get_statistics };
 }
 
 test("compareTo runs two reports with the two periods and distinct names", async () => {
@@ -100,6 +103,13 @@ test("compareTo runs two reports with the two periods and distinct names", async
   assert.deepEqual(calls[1].SelectionCriteria.Filter, calls[0].SelectionCriteria.Filter, "same filter in both");
   assert.notEqual(calls[0].ReportName, calls[1].ReportName);
   assert.equal(JSON.parse(res.content[0].text).compare, true);
+});
+
+test("compareTo: the second report gets what is left of the shared deadline", async () => {
+  const { options, run } = harness();
+  await run({ ...OCT, compareTo: SEP, fieldNames: FIELDS });
+  assert.equal(options[0], undefined);
+  assert.ok(options[1].deadlineMs > 10_000 && options[1].deadlineMs <= REPORT_DEADLINE_MS);
 });
 
 test("compareTo refusals cost no report", async () => {
