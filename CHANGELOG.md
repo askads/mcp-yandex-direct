@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-12-07
+
 По журналу шлюза askads за 29.10–12.11 `list_campaigns`, `list_ads` и `get_statistics` чаще всего
 падали на значениях перечислений и на сочетаниях параметров, которые Reports не принимает.
 
@@ -610,7 +612,8 @@
   `LimitedBy`), ретраи транзиентных ошибок, квота из заголовка `Units`, валидация дат и
   длин текстов.
 
-[Unreleased]: https://github.com/askads/mcp-yandex-direct/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/askads/mcp-yandex-direct/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.13.1...v1.14.0
 [1.13.1]: https://github.com/askads/mcp-yandex-direct/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.12.2...v1.13.0
