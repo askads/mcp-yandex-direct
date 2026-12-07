@@ -1570,6 +1570,33 @@ test("report(): a queue that stays full ends as code 9000 with what to do, withi
   }
 });
 
+test("report({ waitForQueue: false }): a full queue fails at once, without waiting", async () => {
+  let calls = 0;
+  const mock = mockFetch(() => {
+    calls++;
+    return queueFull();
+  });
+  const sleep = fakeSleep();
+  try {
+    const client = new YandexDirectClient({ token: "T", lang: "ru", sandbox: true });
+    await assert.rejects(
+      () => client.report({ ReportType: "ACCOUNT_PERFORMANCE_REPORT" }, { waitForQueue: false }),
+      (e: unknown) => {
+        assert.ok(e instanceof ReportQueueFullError);
+        assert.equal(e.code, 9000);
+        assert.doesNotMatch(e.message, /не освободилась/);
+        assert.match(e.message, /заполнена \(не больше 5 на пользователя\)\. Новые отчёты/);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(sleep.waits, []);
+  } finally {
+    sleep.restore();
+    mock.restore();
+  }
+});
+
 test("report(): deadlineMs replaces the default deadline", async () => {
   const realNow = Date.now;
   let clock = realNow();

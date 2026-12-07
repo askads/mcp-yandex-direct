@@ -47,6 +47,11 @@ export interface ReportOptions {
   maxPolls?: number;
   /** End-to-end deadline of this report; defaults to {@link REPORT_DEADLINE_MS}. */
   deadlineMs?: number;
+  /**
+   * Wait for a slot when the offline queue is full (code 9000); default true. A caller that
+   * runs reports one after another passes false: a wait per report would add up to minutes.
+   */
+  waitForQueue?: boolean;
 }
 
 /** API error codes that are transient and worth retrying: 52 = try again later, 506 = request rate exceeded. */
@@ -717,6 +722,7 @@ export class YandexDirectClient {
         // Code 9000: nothing was queued. Reports finishing meanwhile free a slot, so wait and
         // replay while the deadline allows.
         if (parsed.error.error_code === REPORT_QUEUE_FULL_CODE) {
+          if (opts.waitForQueue === false) throw new ReportQueueFullError(parsed.error, 0);
           const pause = Math.max(REPORT_QUEUE_WAIT_MS, rate.intervalMs);
           if (!rate.fits(pause + REPORT_MIN_ATTEMPT_MS)) {
             throw new ReportQueueFullError(parsed.error, rate.elapsedMs);

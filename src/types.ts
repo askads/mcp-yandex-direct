@@ -115,9 +115,10 @@ export class DirectRateLimitError extends YandexDirectError {
 }
 
 /**
- * Code 9000 from Reports: the user's offline queue (5 reports) stayed full for the whole call.
- * Still a {@link YandexDirectError} with the code at the head; the text adds what frees the
- * queue, because the usual reaction — another request with other params — only refills it.
+ * Code 9000 from Reports: the user's offline queue (5 reports) was full and, if the caller
+ * waited, stayed full for the whole call. Still a {@link YandexDirectError} with the code at the
+ * head; the text adds what frees the queue, because the usual reaction — another request with
+ * other params — only refills it.
  */
 export class ReportQueueFullError extends YandexDirectError {
   constructor(err: ApiError, waitedMs: number) {
@@ -125,9 +126,10 @@ export class ReportQueueFullError extends YandexDirectError {
     this.name = "ReportQueueFullError";
     const reqId = err.request_id ? ` (request_id: ${err.request_id})` : "";
     const detail = err.error_detail ? `: ${err.error_detail}` : "";
+    const waited = waitedMs >= 1000 ? ` и за ${Math.round(waitedMs / 1000)} с не освободилась` : "";
     this.message =
       `[${err.error_code}] ${err.error_string}${detail} — очередь офлайн-отчётов Яндекса заполнена ` +
-      `(не больше 5 на пользователя) и за ${Math.round(waitedMs / 1000)} с не освободилась. ` +
+      `(не больше 5 на пользователя)${waited}. ` +
       "Новые отчёты сейчас не запускать и параметры не менять: каждый новый набор параметров — " +
       "ещё один отчёт в очереди. Повторить этот же вызов через 1–2 минуты; отчёты запрашивать " +
       "по одному, не параллельно." +
