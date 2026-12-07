@@ -7,6 +7,40 @@
 
 ## [Unreleased]
 
+По журналу шлюза askads за 29.10–12.11 `list_campaigns`, `list_ads` и `get_statistics` чаще всего
+падали на значениях перечислений и на сочетаниях параметров, которые Reports не принимает.
+
+### Изменено
+
+- `list_campaigns`, `list_ads`, `get_statistics`: значения перечислений принимаются без учёта
+  регистра и разделителей (`campaign_id`, `last_7_days`, `CTR`), привычные синонимы приводятся к
+  значениям API: `ACTIVE` → `ON`, `PAUSED` → `SUSPENDED`, `APPROVED` → `ACCEPTED`, `CPC` → `AvgCpc`,
+  `Spend` → `Cost`, `Keyword` в колонках → `Criterion`, `GT` → `GREATER_THAN`, устаревшие модели
+  атрибуции `LSC` / `FC` / `LYDC` → `LSCCD` / `FCCD` / `AUTO`. Схема в `tools/list` не изменилась.
+- Неизвестное значение перечисления: ошибка начинается с переданного значения и называет
+  ближайшее допустимое (`Нет значения Conversion — возможно, Conversions.`), а где известно —
+  куда идти за этими данными. Раньше текст zod начинался со списка допустимых, и в выжимке
+  ошибки для журнала значение не было видно.
+- `list_campaigns`: `fieldNames` принимает поля стратегии (`BiddingStrategy`, `PriorityGoals`,
+  `CounterIds`, `AttributionModel`, `PackageBiddingStrategy`, `WeeklyBudgetRollover`) и сам
+  запрашивает их в блоках `TextCampaign` / `UnifiedCampaign`. `DailyBudget` в `fieldNames` больше
+  не ошибка: в API он по-прежнему не уходит, возвращается `BiddingStrategy` с недельным бюджетом.
+- `list_ads`: `TextAd` в `fieldNames` раскрывается в `Title`, `Title2`, `Text`, `Href`.
+- `get_statistics`: поля проверяются по типу отчёта до запроса (таблица «Допустимые поля»
+  документации Reports). Ошибка называет типы, где поле есть, и тип, который принимает все
+  запрошенные поля. Так же до запроса отклоняются несовместимые поля: несколько группировок по
+  времени, `Criteria*` вместе с `Criterion*`, `ClickType` с показами.
+- `get_statistics`: без `reportType` тип подбирается под `fieldNames` — `CUSTOM_REPORT`, если поля
+  не подходят отчёту по кампаниям, и `SEARCH_QUERY_PERFORMANCE_REPORT` для `Query`.
+  `ACCOUNT_PERFORMANCE_REPORT` с `campaignIds` строится как `CUSTOM_REPORT`: отчёт по аккаунту
+  не принимает `CampaignId` (код 4001), а `CUSTOM_REPORT` без разрезов даёт те же итоги.
+- `get_statistics`: `filters` проверяются до запроса — поле, по которому Reports не фильтрует
+  (`CampaignName`, `AdGroupName`, `Date`, …, с подсказкой, чем его заменить), неизвестное поле,
+  два условия на одно поле (в том числе `campaignIds` вместе с фильтром `CampaignId`), оператор,
+  недопустимый для поля, взаимоисключающие фильтры по условиям показа. Имя поля фильтра
+  нормализуется так же, как колонки.
+- `get_statistics`: `topN` больше 100 урезается до 100, а не отклоняется.
+
 ### Исправлено
 
 - `get_statistics`, `clients_overview`: запрос отчёта, на который Яндекс не ответил за таймаут

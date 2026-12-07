@@ -33,7 +33,7 @@ export const STRATEGY_READ_FIELDS = [
   "AttributionModel",
   "PackageBiddingStrategy",
   "WeeklyBudgetRollover",
-];
+] as const;
 
 /** Campaign Type → the wrapper key the strategy lives under. Other types: raw_request. */
 const WRAPPERS: Record<string, "TextCampaign" | "UnifiedCampaign"> = {

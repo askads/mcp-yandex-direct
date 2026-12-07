@@ -43,16 +43,56 @@ for (const { register, tool, valid, args } of LISTS) {
   test(`${tool}: fieldNames outside the API enum are rejected by the schema`, () => {
     const { schema } = harness(register).tools[tool];
     assert.equal(schema.safeParse({ ...args, fieldNames: [valid] }).success, true);
-    assert.equal(schema.safeParse({ ...args, fieldNames: ["Budget"] }).success, false);
+    assert.equal(schema.safeParse({ ...args, fieldNames: ["Margin"] }).success, false);
   });
 }
 
-test("list_campaigns: DailyBudget is neither requested by default nor accepted in fieldNames", async () => {
+test("list_campaigns: DailyBudget is never requested; in fieldNames it is answered with the strategy block", async () => {
   // Yandex retires DailyBudget on 2026-11-30; the budget is weekly and lives in BiddingStrategy.
   const { calls, tools } = harness(registerCampaignTools);
-  assert.equal(tools.list_campaigns.schema.safeParse({ fieldNames: ["DailyBudget"] }).success, false);
-  await tools.list_campaigns.handler({});
-  assert.equal(calls[0].params.FieldNames.includes("DailyBudget"), false);
+  const { schema, handler } = tools.list_campaigns;
+  await handler({});
+  await handler(schema.parse({ fieldNames: ["Id", "DailyBudget"] }));
+  assert.equal(JSON.stringify(calls).includes("DailyBudget"), false);
+  assert.equal("TextCampaignFieldNames" in calls[0].params, false);
+  assert.deepEqual(calls[1].params.FieldNames, ["Id"]);
+  assert.deepEqual(calls[1].params.TextCampaignFieldNames, ["BiddingStrategy"]);
+  assert.deepEqual(calls[1].params.UnifiedCampaignFieldNames, ["BiddingStrategy"]);
+});
+
+test("list_campaigns: strategy fields alone still ask for the campaign's id, name and type", async () => {
+  const { calls, tools } = harness(registerCampaignTools);
+  await tools.list_campaigns.handler({ fieldNames: ["PriorityGoals", "CounterIds"] });
+  assert.deepEqual(calls[0].params.FieldNames, ["Id", "Name", "Type"]);
+  assert.deepEqual(calls[0].params.UnifiedCampaignFieldNames, ["PriorityGoals", "CounterIds"]);
+});
+
+test("list_campaigns: filters forgive case and the names other ad systems use", () => {
+  const { schema } = harness(registerCampaignTools).tools.list_campaigns;
+  const parsed = schema.parse({ types: ["unified", "text_campaign"], states: ["ACTIVE", "paused", "ON"], statuses: ["approved"], fieldNames: ["id", "name"] });
+  assert.deepEqual(parsed.types, ["UNIFIED_CAMPAIGN", "TEXT_CAMPAIGN"]);
+  assert.deepEqual(parsed.states, ["ON", "SUSPENDED"]);
+  assert.deepEqual(parsed.statuses, ["ACCEPTED"]);
+  assert.deepEqual(parsed.fieldNames, ["Id", "Name"]);
+});
+
+test("list_campaigns: an unknown field is named in the error, with where to get it", () => {
+  const { schema } = harness(registerCampaignTools).tools.list_campaigns;
+  const res = schema.safeParse({ fieldNames: ["Impressions"] });
+  assert.equal(res.success, false);
+  assert.match(res.error!.issues[0].message, /^Нет значения Impressions\. .*get_statistics/);
+  const typo = schema.safeParse({ states: ["SUSPEND"] });
+  assert.match(typo.error!.issues[0].message, /^Нет значения SUSPEND — возможно, SUSPENDED\.$/);
+});
+
+test("list_ads: TextAd expands to the ad texts, states take the usual synonyms", async () => {
+  const { calls, tools } = harness(registerAdTools);
+  const { schema, handler } = tools.list_ads;
+  const parsed = schema.parse({ campaignIds: [1], fieldNames: ["Id", "TextAd", "title"], states: ["active"] });
+  assert.deepEqual(parsed.states, ["ON"]);
+  await handler(parsed);
+  assert.deepEqual(calls[0].params.FieldNames, ["Id"]);
+  assert.deepEqual(calls[0].params.TextAdFieldNames, ["Title", "Title2", "Text", "Href"]);
 });
 
 test("get_account_info: fieldNames outside the clients.get enum are rejected by the schema", () => {

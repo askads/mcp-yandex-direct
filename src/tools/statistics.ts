@@ -1,43 +1,44 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { REPORT_DEADLINE_MS, type YandexDirectClient } from "../client.js";
-import { fail, isoDate, ok, READ_ONLY, reportName, toMicros } from "./util.js";
+import { fail, isoDate, lenientEnum, lenientEnumArray, ok, READ_ONLY, reportName, toMicros } from "./util.js";
 import { aggregateReport, countDataRows, MAX_TOP_N, truncateTsv } from "./statistics.aggregate.js";
 import { compareReports, TIME_FIELDS } from "./statistics.compare.js";
+import {
+  fieldProblem,
+  filterProblem,
+  inferReportType,
+  REPORT_FIELD_ALIASES,
+  REPORT_FIELDS,
+  REPORT_TYPES,
+  resolveFilterField,
+  type ReportType,
+} from "./statistics.fields.js";
 
-export const REPORT_TYPES = [
-  "ACCOUNT_PERFORMANCE_REPORT",
-  "CAMPAIGN_PERFORMANCE_REPORT",
-  "ADGROUP_PERFORMANCE_REPORT",
-  "AD_PERFORMANCE_REPORT",
-  "CRITERIA_PERFORMANCE_REPORT",
-  "SEARCH_QUERY_PERFORMANCE_REPORT",
-  // Arbitrary groupings (Device, Age, Gender, region, placement, …): the caller
-  // composes fieldNames from dimensions + metrics.
-  "CUSTOM_REPORT",
-] as const;
+export { REPORT_FIELDS, REPORT_TYPES };
 
-type ReportType = (typeof REPORT_TYPES)[number];
+const REPORT_TYPE_ALIASES = {
+  ACCOUNT: "ACCOUNT_PERFORMANCE_REPORT", CAMPAIGN: "CAMPAIGN_PERFORMANCE_REPORT", CAMPAIGNS: "CAMPAIGN_PERFORMANCE_REPORT",
+  ADGROUP: "ADGROUP_PERFORMANCE_REPORT", AD_GROUP_PERFORMANCE_REPORT: "ADGROUP_PERFORMANCE_REPORT",
+  AD: "AD_PERFORMANCE_REPORT", ADS: "AD_PERFORMANCE_REPORT", CRITERIA: "CRITERIA_PERFORMANCE_REPORT",
+  KEYWORD: "CRITERIA_PERFORMANCE_REPORT", KEYWORDS: "CRITERIA_PERFORMANCE_REPORT",
+  KEYWORD_PERFORMANCE_REPORT: "CRITERIA_PERFORMANCE_REPORT", KEYWORDS_PERFORMANCE_REPORT: "CRITERIA_PERFORMANCE_REPORT",
+  SEARCH_QUERY: "SEARCH_QUERY_PERFORMANCE_REPORT", SEARCH_QUERIES: "SEARCH_QUERY_PERFORMANCE_REPORT",
+  SEARCH_QUERY_REPORT: "SEARCH_QUERY_PERFORMANCE_REPORT", CUSTOM: "CUSTOM_REPORT",
+} as const;
 
-/**
- * Every value the Reports API accepts in FieldNames (checked live 2026-10-31: all of them pass the
- * enum check). Which ones fit a given report type is still up to the API.
- */
-export const REPORT_FIELDS = [
-  "AdFormat", "AdGroupId", "AdGroupName", "AdId", "AdNetworkType", "Age", "AvgClickPosition", "AvgCpc",
-  "AvgCpm", "AvgEffectiveBid", "AvgImpressionFrequency", "AvgImpressionPosition", "AvgPageviews",
-  "AvgTrafficVolume", "AvgVideoCompleteCost", "BounceRate", "Bounces", "CampaignId", "CampaignName",
-  "CampaignUrlPath", "CampaignType", "CarrierType", "Clicks", "ClickType", "ClientLogin", "ConversionRate",
-  "Conversions", "Cost", "CostPerConversion", "CPV", "Criteria", "CriteriaId", "CriteriaType", "Criterion",
-  "CriterionId", "CriterionType", "Ctr", "Date", "Device", "ExternalNetworkName", "Gender", "GoalsRoi",
-  "ImpressionReach", "Impressions", "IncomeGrade", "LocationOfPresenceId", "LocationOfPresenceName",
-  "MatchedKeyword", "MatchType", "MobilePlatform", "Month", "Placement", "Profit", "PurchaseRevenue",
-  "PurchaseProfit", "PurchaseGoalsRoi", "Quarter", "Query", "Revenue", "RlAdjustmentId", "Sessions", "Slot",
-  "TargetingCategory", "TargetingLocationId", "TargetingLocationName", "VideoComplete", "VideoCompleteRate",
-  "VideoFirstQuartile", "VideoFirstQuartileRate", "VideoMidpoint", "VideoMidpointRate", "VideoThirdQuartile",
-  "VideoThirdQuartileRate", "VideoViews", "VideoViewsRate", "Week", "WeightedCtr", "WeightedImpressions",
-  "Year",
-] as const;
+const FIELD_HINT = (received: string): string | undefined =>
+  /_\d+(_|$)/.test(received)
+    ? "Колонки по отдельным целям задаёт параметр goals, а не имя поля."
+    : /^(PurchaseGoals|AudienceTargetId|DynamicTextAdTargetId|SmartAdTargetId)$/i.test(received)
+      ? "Это поле работает только в filters, колонкой его не вывести."
+      : undefined;
+
+const OPERATOR_ALIASES = {
+  EQ: "EQUALS", EQUAL: "EQUALS", NE: "NOT_EQUALS", NEQ: "NOT_EQUALS", NOT_EQUAL: "NOT_EQUALS", GT: "GREATER_THAN",
+  GREATER: "GREATER_THAN", LT: "LESS_THAN", LESS: "LESS_THAN", STARTS_WITH: "STARTS_WITH_IGNORE_CASE",
+  NOT_STARTS_WITH: "DOES_NOT_START_WITH_IGNORE_CASE",
+} as const;
 
 /** Full documented DateRangeType list (AUTO = the period Yandex may still restate). */
 const DATE_RANGES = [
@@ -71,6 +72,11 @@ const MONEY_FILTER_FIELDS = new Set(["Cost", "AvgCpc", "AvgCpm", "AvgEffectiveBi
 
 /** Documented attribution models; LC is the API default. */
 const ATTRIBUTION_MODELS = ["FCCD", "LC", "LSCCD", "AUTO"] as const;
+/** The retired models and what the docs say they became (reports spec, AttributionModels). */
+const ATTRIBUTION_ALIASES = {
+  LSC: "LSCCD", FC: "FCCD", LYDC: "AUTO", LYDCCD: "AUTO", LAST_CLICK: "LC", FIRST_CLICK: "FCCD",
+  LAST_SIGNIFICANT_CLICK: "LSCCD",
+} as const;
 
 /** Documented SelectionCriteria.Filter operators. */
 const FILTER_OPERATORS = [
@@ -127,15 +133,23 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
         "Запрашивает отчёт по эффективности через сервис Reports Яндекс Директа. По умолчанию отчёт АГРЕГИРОВАН за весь период (одна строка на объект) — добавлять \"Date\" в fieldNames только для динамики по дням или вопросов о трендах. Почасовой статистики в Reports нет: минимум — сутки, внутридневную динамику дают только повторные снимки TODAY. Готового ROAS нет — считать Revenue / Cost; GoalsRoi — это ROI ((Revenue − Cost) / Cost), не ROAS. Revenue, Profit, GoalsRoi и конверсии заполняются только по целям Метрики с ценностью. ALL_TIME без фильтра по кампаниям отклоняется для отчётов SEARCH_QUERY/CRITERIA: нужно передать campaignIds или ограниченный период. SEARCH_QUERY_PERFORMANCE_REPORT возвращает не сырые строки, а ВЫЧИСЛЕННУЮ СВОДКУ (итоги по ВСЕМ строкам + детализация top-N + свёртка хвоста + количество строк без кликов и без конверсий); её форму задают sortBy/topN/minCost/queryContains/zeroClicksOnly/zeroConversionsOnly, а для подсчётов по конверсиям нужно добавить Conversions в fieldNames. Остальные типы отчётов возвращают строки, разделённые табуляцией (без заголовка). " +
           "compareTo — сравнение двух периодов: инструмент запускает ДВЕ задачи Reports (текущий период dateFrom/dateTo и compareTo) и возвращает JSON, где строки сопоставлены по разрезам отчёта (matchKey; название кампании или группы не учитывается, если запрошен её id — переименование не ломает сопоставление), с current, previous, delta и deltaPct по каждой метрике. Это только значения Яндекса и их разность: вклад факторов (расход = показы × CTR × CPC) инструмент не считает — при объяснении изменений считать по колонкам ответа и называть порядок факторов. Последние ~3 дня статистики Яндекс может пересчитать.",
       inputSchema: {
-        reportType: z.enum(REPORT_TYPES).optional().describe("Тип отчёта. По умолчанию CAMPAIGN_PERFORMANCE_REPORT."),
-        dateRangeType: z
-          .enum(DATE_RANGES)
+        reportType: lenientEnum(REPORT_TYPES, {
+          aliases: REPORT_TYPE_ALIASES,
+          hint: "REACH_AND_FREQUENCY_PERFORMANCE_REPORT (медийные кампании) инструмент не строит.",
+        })
+          .optional()
+          .describe(
+            "Тип отчёта. По умолчанию CAMPAIGN_PERFORMANCE_REPORT; если ему не подходят поля из fieldNames — CUSTOM_REPORT (с Query — SEARCH_QUERY_PERFORMANCE_REPORT).",
+          ),
+        dateRangeType: lenientEnum(DATE_RANGES, {
+          aliases: { CUSTOM: "CUSTOM_DATE", CUSTOM_RANGE: "CUSTOM_DATE", LAST_YEAR: "LAST_365_DAYS" },
+          hint: "Другой период задаётся датами dateFrom и dateTo.",
+        })
           .optional()
           .describe("Предустановленный период. Если заданы dateFrom/dateTo, подставляется CUSTOM_DATE."),
         dateFrom: isoDate().optional().describe("Дата начала YYYY-MM-DD (обязательна для CUSTOM_DATE)."),
         dateTo: isoDate().optional().describe("Дата окончания YYYY-MM-DD (обязательна для CUSTOM_DATE)."),
-        fieldNames: z
-          .array(z.enum(REPORT_FIELDS))
+        fieldNames: lenientEnumArray(REPORT_FIELDS, { aliases: REPORT_FIELD_ALIASES, hint: FIELD_HINT })
           .optional()
           .describe(
             "Колонки отчёта (должны быть допустимы для его типа). Сверх базовых метрик: Conversions, " +
@@ -147,14 +161,17 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
           .array(
             z.object({
               field: z.string().describe("Поле для фильтрации (должно быть допустимо для типа отчёта)."),
-              operator: z.enum(FILTER_OPERATORS).describe("Оператор сравнения."),
+              operator: lenientEnum(FILTER_OPERATORS, {
+                aliases: OPERATOR_ALIASES,
+                hint: "Операторов «содержит» и «больше или равно» у Reports нет.",
+              }).describe("Оператор сравнения."),
               values: z.array(z.string()).min(1).describe("Значения; числа передавать строками, деньги — в валюте аккаунта."),
             }),
           )
           .optional()
           .describe(
-            "Произвольные условия SelectionCriteria.Filter, складываются с campaignIds по И. " +
-              "Например Clicks GREATER_THAN 0 или Device EQUALS MOBILE.",
+            "Произвольные условия SelectionCriteria.Filter, складываются с campaignIds по И; одно поле — одно условие. " +
+              "Например Clicks GREATER_THAN 0 или Device EQUALS MOBILE. По названиям (CampaignName, AdGroupName) и датам фильтра нет — campaignIds, AdGroupId, dateFrom/dateTo.",
           ),
         goals: z
           .array(z.string())
@@ -166,9 +183,7 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
               "кампании; с ними колонки приходят как <поле>_<idЦели>_<модель> (по одной на цель × модель). " +
               "Для SEARCH_QUERY_PERFORMANCE_REPORT и compareTo сводка разбирает только одну цель и одну модель (ограничение инструмента, не API).",
           ),
-        attributionModels: z
-          .array(z.enum(ATTRIBUTION_MODELS))
-          .min(1)
+        attributionModels: lenientEnumArray(ATTRIBUTION_MODELS, { aliases: ATTRIBUTION_ALIASES })
           .optional()
           .describe(
             "Модели атрибуции для конверсий по целям из goals; без goals не применяются (API их тогда не принимает). По умолчанию LC (последний переход).",
@@ -186,18 +201,18 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
               "sortBy задаёт сортировку по |delta|, topN — сколько строк показать.",
           ),
         // Aggregation controls — apply to SEARCH_QUERY_PERFORMANCE_REPORT (computed summary).
-        sortBy: z
-          .enum(["Cost", "Clicks", "Impressions", "Conversions", "Ctr", "AvgCpc"])
+        sortBy: lenientEnum(["Cost", "Clicks", "Impressions", "Conversions", "Ctr", "AvgCpc"], {
+          aliases: { CPC: "AvgCpc", Spend: "Cost" },
+        })
           .optional()
           .describe("Метрика для ранжирования строк детализации. По умолчанию Cost."),
-        order: z.enum(["asc", "desc"]).optional().describe("Порядок сортировки строк детализации. По умолчанию desc."),
+        order: lenientEnum(["asc", "desc"], { aliases: { ascending: "asc", descending: "desc" } }).optional().describe("Порядок сортировки строк детализации. По умолчанию desc."),
         topN: z
           .number()
           .int()
           .min(1)
-          .max(MAX_TOP_N)
           .optional()
-          .describe(`Максимум строк детализации в сводке (на сервере ограничено ${MAX_TOP_N}). По умолчанию 50.`),
+          .describe(`Максимум строк детализации в сводке. По умолчанию 50, больше ${MAX_TOP_N} не отдаётся (значение выше урезается до ${MAX_TOP_N}).`),
         minCost: z.number().min(0).optional().describe("Включать в детализацию только строки с Cost >= этого значения."),
         queryContains: z
           .string()
@@ -217,21 +232,35 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
       dateTo,
       fieldNames,
       campaignIds,
-      filters,
+      filters: rawFilters,
       goals,
       attributionModels,
       includeVat,
       compareTo,
       sortBy,
       order,
-      topN,
+      topN: rawTopN,
       minCost,
       queryContains,
       zeroClicksOnly,
       zeroConversionsOnly,
     }) => {
       try {
-        const type = reportType ?? "CAMPAIGN_PERFORMANCE_REPORT";
+        const topN = rawTopN === undefined ? undefined : Math.min(rawTopN, MAX_TOP_N);
+        const filters = rawFilters?.map((f) => ({ ...f, field: resolveFilterField(f.field.trim()) }));
+        const byCampaign =
+          !!campaignIds?.length ||
+          !!filters?.some((f) => f.field === "CampaignId" && (f.operator === "IN" || f.operator === "EQUALS"));
+        let type: ReportType =
+          reportType ?? inferReportType([...(fieldNames ?? []), ...(filters ?? []).map((f) => f.field)]);
+        // The account report takes no CampaignId (docs: "Допустимые поля"; code 4001 in the
+        // field). CUSTOM_REPORT adds no grouping of its own, so it gives the same totals.
+        const defaultFields = DEFAULT_FIELDS_BY_TYPE[type];
+        if (type === "ACCOUNT_PERFORMANCE_REPORT" && (campaignIds?.length || filters?.some((f) => f.field === "CampaignId"))) {
+          type = "CUSTOM_REPORT";
+        }
+        const problem = fieldProblem(type, fieldNames ?? []) ?? filterProblem(type, filters ?? [], !!campaignIds?.length);
+        if (problem) return fail(problem);
         // A single date bound is ambiguous: silently falling back to LAST_30_DAYS hides the
         // mistake. Require both dates or neither.
         if ((dateFrom === undefined) !== (dateTo === undefined)) {
@@ -254,9 +283,6 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
         if (badMoney) {
           return fail(`Фильтр по ${badMoney.field} принимает только числа в валюте аккаунта, например "100" или "99.5".`);
         }
-        const byCampaign =
-          !!campaignIds?.length ||
-          !!filters?.some((f) => f.field === "CampaignId" && (f.operator === "IN" || f.operator === "EQUALS"));
         if (range === "ALL_TIME" && heavy && !byCampaign) {
           return fail(
             `ALL_TIME без фильтра по кампаниям недопустим для ${type} (вернётся весь аккаунт, и размер ответа взорвётся). Нужно передать campaignIds или ограниченный период — например LAST_30_DAYS или CUSTOM_DATE.`,
@@ -275,7 +301,7 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
         }
 
         if (compareTo) {
-          const problem = !(dateFrom && dateTo)
+          const compareProblem = !(dateFrom && dateTo)
             ? "Для compareTo нужен и текущий период явными датами — dateFrom и dateTo: границы пресетов вычисляет Яндекс, и сравнение было бы непроверяемым."
             : type === "SEARCH_QUERY_PERFORMANCE_REPORT"
               ? "compareTo не работает с SEARCH_QUERY_PERFORMANCE_REPORT (у него своя сводка) — сравнивать по CAMPAIGN/ADGROUP/CRITERIA или CUSTOM_REPORT."
@@ -284,7 +310,7 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
                 : goalColumns > 1
                   ? "compareTo поддерживает одну цель и одну модель атрибуции в goals."
                   : undefined;
-          if (problem) return fail(problem);
+          if (compareProblem) return fail(compareProblem);
         }
 
         const selection: Record<string, unknown> = {};
@@ -311,7 +337,7 @@ export function registerStatisticsTools(server: McpServer, client: YandexDirectC
 
         const request = {
           SelectionCriteria: selection,
-          FieldNames: fieldNames?.length ? fieldNames : DEFAULT_FIELDS_BY_TYPE[type],
+          FieldNames: fieldNames?.length ? fieldNames : defaultFields,
           ReportType: type,
           DateRangeType: range,
           Format: "TSV",
