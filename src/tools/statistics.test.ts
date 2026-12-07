@@ -470,5 +470,134 @@ test("fieldNames accepts only Reports field names, defaults included", () => {
   for (const type of REPORT_TYPES) assert.ok(fieldNames.safeParse(DEFAULT_FIELDS_BY_TYPE[type]).success, type);
   assert.ok(fieldNames.safeParse([...REPORT_FIELDS]).success);
   assert.ok(!fieldNames.safeParse(["CampaignId", "Conversion"]).success);
-  assert.ok(!fieldNames.safeParse(["Keyword"]).success, "Keyword is a filter field, not a column");
+  assert.ok(!fieldNames.safeParse(["PurchaseGoals"]).success, "a filter field, not a column");
+});
+
+function statisticsSchema() {
+  let shape: z.ZodRawShape = {};
+  const server = { registerTool: (_n: string, cfg: { inputSchema: z.ZodRawShape }) => { shape = cfg.inputSchema; } };
+  registerStatisticsTools(server as never, {} as never);
+  return z.object(shape);
+}
+
+test("schema forgives case, separators and the usual synonyms", () => {
+  const parsed = statisticsSchema().parse({
+    reportType: "campaign",
+    dateRangeType: "last_7_days",
+    fieldNames: ["campaign_id", "CTR", "cpc", "Spend", "Keyword", "Criterion"],
+    filters: [{ field: "Clicks", operator: "gt", values: ["0"] }],
+    attributionModels: ["LSC", "lc"],
+    sortBy: "cost",
+    order: "DESC",
+    topN: 500,
+  });
+  assert.equal(parsed.reportType, "CAMPAIGN_PERFORMANCE_REPORT");
+  assert.equal(parsed.dateRangeType, "LAST_7_DAYS");
+  // Keyword is the Criterion column; the duplicate collapses.
+  assert.deepEqual(parsed.fieldNames, ["CampaignId", "Ctr", "AvgCpc", "Cost", "Criterion"]);
+  assert.equal(parsed.filters?.[0].operator, "GREATER_THAN");
+  assert.deepEqual(parsed.attributionModels, ["LSCCD", "LC"]);
+  assert.equal(parsed.sortBy, "Cost");
+  assert.equal(parsed.order, "desc");
+});
+
+test("an unknown enum value is named first, with the closest match and no quotes before it", () => {
+  const res = statisticsSchema().safeParse({ fieldNames: ["Conversion"] });
+  assert.equal(res.success, false);
+  const issue = res.error!.issues[0];
+  assert.match(issue.message, /^Нет значения Conversion — возможно, Conversions\./);
+  assert.deepEqual(issue.path, ["fieldNames", 0]);
+  const range = statisticsSchema().safeParse({ dateRangeType: "LAST_60_DAYS" });
+  assert.match(range.error!.issues[0].message, /^Нет значения LAST_60_DAYS.*dateFrom и dateTo/);
+  const goal = statisticsSchema().safeParse({ fieldNames: ["Conversions_12345_LC"] });
+  assert.match(goal.error!.issues[0].message, /параметр goals/);
+});
+
+test("topN above the cap is clamped, not rejected", async () => {
+  assert.equal(statisticsSchema().safeParse({ topN: 500 }).success, true);
+  const { tools } = harness(() => SQ_TSV);
+  const res = await tools.get_statistics({ reportType: "SEARCH_QUERY_PERFORMANCE_REPORT", fieldNames: SQ_FIELDS, topN: 500 });
+  assert.notEqual(res.isError, true);
+});
+
+test("fields outside the report type are refused before the request, naming the type that fits", async () => {
+  const { calls, tools } = harness();
+  const query = await tools.get_statistics({ reportType: "CUSTOM_REPORT", fieldNames: ["Query", "Clicks"] });
+  assert.equal(query.isError, true);
+  assert.match(query.content[0].text, /Для CUSTOM_REPORT недопустимы поля: Query\..*Все запрошенные поля допускает SEARCH_QUERY_PERFORMANCE_REPORT/);
+  const reach = await tools.get_statistics({ reportType: "CAMPAIGN_PERFORMANCE_REPORT", fieldNames: ["CampaignId", "ImpressionReach"] });
+  assert.match(reach.content[0].text, /ImpressionReach — только в REACH_AND_FREQUENCY_PERFORMANCE_REPORT/);
+  const split = await tools.get_statistics({ fieldNames: ["Query", "Device"] });
+  assert.match(split.content[0].text, /разделить на два запроса/);
+  assert.equal(calls.length, 0);
+});
+
+test("incompatible columns are refused before the request", async () => {
+  const { calls, tools } = harness();
+  for (const [fieldNames, text] of [
+    [["Date", "Month", "Clicks"], /взаимоисключающие/],
+    [["Criteria", "Criterion", "Clicks"], /несовместимы/],
+    [["ClickType", "Impressions"], /ClickType несовместим с Impressions/],
+  ] as const) {
+    const res = await tools.get_statistics({ reportType: "CUSTOM_REPORT", fieldNames: [...fieldNames] });
+    assert.equal(res.isError, true);
+    assert.match(res.content[0].text, text);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("without reportType the fields pick a type that accepts them", async () => {
+  const { calls, tools } = harness(() => SQ_TSV);
+  await tools.get_statistics({ fieldNames: ["CampaignName", "Clicks"] });
+  await tools.get_statistics({ fieldNames: ["AdGroupName", "Device", "Clicks"] });
+  await tools.get_statistics({ fieldNames: SQ_FIELDS });
+  await tools.get_statistics({ filters: [{ field: "Device", operator: "EQUALS", values: ["MOBILE"] }] });
+  assert.deepEqual(calls.map((c) => c.ReportType), [
+    "CAMPAIGN_PERFORMANCE_REPORT",
+    "CUSTOM_REPORT",
+    "SEARCH_QUERY_PERFORMANCE_REPORT",
+    "CAMPAIGN_PERFORMANCE_REPORT",
+  ]);
+});
+
+test("the account report with a campaign filter is built as CUSTOM_REPORT", async () => {
+  const { calls, tools } = harness(() => "Impressions\tClicks\n10\t2\n");
+  const res = await tools.get_statistics({ reportType: "ACCOUNT_PERFORMANCE_REPORT", campaignIds: [7] });
+  assert.notEqual(res.isError, true);
+  assert.equal(calls[0].ReportType, "CUSTOM_REPORT");
+  assert.deepEqual(calls[0].FieldNames, DEFAULT_FIELDS_BY_TYPE.ACCOUNT_PERFORMANCE_REPORT);
+  await tools.get_statistics({ reportType: "ACCOUNT_PERFORMANCE_REPORT" });
+  assert.equal(calls[1].ReportType, "ACCOUNT_PERFORMANCE_REPORT");
+});
+
+test("filters the API refuses are explained before the request", async () => {
+  const { calls, tools } = harness();
+  const cases: [Args, RegExp][] = [
+    [{ filters: [{ field: "CampaignName", operator: "EQUALS", values: ["Брендовая"] }] }, /По полю CampaignName Reports не фильтрует.*list_campaigns.*campaignIds/],
+    [{ filters: [{ field: "Date", operator: "GREATER_THAN", values: ["2026-11-01"] }] }, /dateFrom и dateTo/],
+    [{ filters: [{ field: "Budget", operator: "EQUALS", values: ["1"] }] }, /В filters нет поля Budget/],
+    [{ campaignIds: [1], filters: [{ field: "CampaignId", operator: "IN", values: ["1"] }] }, /в campaignIds и в filters/],
+    [
+      { filters: [{ field: "Cost", operator: "GREATER_THAN", values: ["1"] }, { field: "cost", operator: "LESS_THAN", values: ["9"] }] },
+      /Поле Cost встречается в filters дважды/,
+    ],
+    [{ filters: [{ field: "CampaignId", operator: "NOT_IN", values: ["1"] }] }, /Для поля CampaignId допустимы операторы EQUALS, IN, а не NOT_IN/],
+    [{ filters: [{ field: "Query", operator: "EQUALS", values: ["x"] }] , reportType: "CAMPAIGN_PERFORMANCE_REPORT" }, /Фильтр по Query недопустим для CAMPAIGN_PERFORMANCE_REPORT/],
+    [
+      { reportType: "CRITERIA_PERFORMANCE_REPORT", filters: [{ field: "Keyword", operator: "EQUALS", values: ["x"] }, { field: "AudienceTargetId", operator: "IN", values: ["1"] }] },
+      /взаимоисключающие/,
+    ],
+  ];
+  for (const [args, text] of cases) {
+    const res = await tools.get_statistics(args);
+    assert.equal(res.isError, true, JSON.stringify(args));
+    assert.match(res.content[0].text, text);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("a filter field is sent under its API name, money still in micros", async () => {
+  const { calls, tools } = harness(() => `${CAMPAIGN_HEADER}\n1\tA\t10\t2\t5\t20\t2.5\n`);
+  await tools.get_statistics({ filters: [{ field: "spend", operator: "GREATER_THAN", values: ["1.5"] }] });
+  assert.deepEqual(calls[0].SelectionCriteria.Filter, [{ Field: "Cost", Operator: "GREATER_THAN", Values: ["1500000"] }]);
 });

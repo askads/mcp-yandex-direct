@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { YandexDirectClient } from "../client.js";
-import { buildPage, compact, fail, isoDate, MAX_TOOL_LIMIT, normalizeMoney, ok, okOrPartial, READ_ONLY, stringList, WRITE_CREATE, WRITE_DELETE, WRITE_UPDATE, V501_ROUTE_NOTE } from "./util.js";
+import { buildPage, compact, fail, isoDate, lenientEnumArray, MAX_TOOL_LIMIT, normalizeMoney, ok, okOrPartial, READ_ONLY, stringList, WRITE_CREATE, WRITE_DELETE, WRITE_UPDATE, V501_ROUTE_NOTE } from "./util.js";
 import { normalizeStrategyMoney, STRATEGY_READ_FIELDS, strategyToMicros } from "./strategy.js";
 
 // Types accepted by campaigns.get SelectionCriteria.Types. UNIFIED_CAMPAIGN is the
@@ -34,6 +34,34 @@ const CAMPAIGN_FIELDS = [
   "Statistics", "State", "Status", "StatusPayment", "StatusClarification", "SourceId",
   "TimeTargeting", "TimeZone", "Type",
 ] as const;
+
+// What a model reaches for instead of the enum (guesses from other ad systems and from the
+// names of the response blocks). SUSPENDED is "stopped by the user"; OFF covers drafts,
+// moderation and exhausted funds, so "paused" maps to SUSPENDED only.
+const TYPE_ALIASES = {
+  TEXT: "TEXT_CAMPAIGN", UNIFIED: "UNIFIED_CAMPAIGN", UNIFIED_PERFORMANCE_CAMPAIGN: "UNIFIED_CAMPAIGN",
+  PERFORMANCE_CAMPAIGN: "UNIFIED_CAMPAIGN", EPK: "UNIFIED_CAMPAIGN", "ЕПК": "UNIFIED_CAMPAIGN",
+  MOBILE_APP: "MOBILE_APP_CAMPAIGN", DYNAMIC_CAMPAIGN: "DYNAMIC_TEXT_CAMPAIGN", DYNAMIC_TEXT: "DYNAMIC_TEXT_CAMPAIGN",
+  CPM_BANNER: "CPM_BANNER_CAMPAIGN", CPM_CAMPAIGN: "CPM_BANNER_CAMPAIGN", SMART: "SMART_CAMPAIGN",
+  MCBANNER: "MCBANNER_CAMPAIGN",
+} as const;
+const STATE_ALIASES = {
+  ACTIVE: "ON", ENABLED: "ON", RUNNING: "ON", PAUSED: "SUSPENDED", STOPPED: "SUSPENDED", ARCHIVE: "ARCHIVED",
+  FINISHED: "ENDED", COMPLETED: "ENDED",
+} as const;
+const STATUS_ALIASES = {
+  APPROVED: "ACCEPTED", PENDING: "MODERATION", ON_MODERATION: "MODERATION", IN_MODERATION: "MODERATION",
+  DECLINED: "REJECTED",
+} as const;
+// DailyBudget is answered with the block that holds the weekly budget; it is never sent.
+const FIELD_ALIASES = {
+  DailyBudget: "BiddingStrategy", WeeklySpendLimit: "BiddingStrategy", Budget: "BiddingStrategy",
+  Strategy: "BiddingStrategy", TextCampaign: "BiddingStrategy", UnifiedCampaign: "BiddingStrategy",
+  Goals: "PriorityGoals", StatusModeration: "Status", CampaignId: "Id", CampaignName: "Name", CampaignType: "Type",
+} as const;
+const STRATEGY_FIELD_SET: ReadonlySet<string> = new Set(STRATEGY_READ_FIELDS);
+const FIELD_HINT =
+  "Показы, клики и расход отдаёт get_statistics; настройки, которых нет в списке, — raw_request (campaigns.get).";
 
 const DEFAULT_FIELDS = [
   "Id",
@@ -97,16 +125,16 @@ export function registerCampaignTools(server: McpServer, client: YandexDirectCli
           "strategy: true добавляет блок TextCampaign/UnifiedCampaign со стратегией (BiddingStrategy), ключевыми целями (PriorityGoals), счётчиками Метрики, моделью атрибуции, пакетной стратегией и переносом бюджета (WeeklyBudgetRollover — сколько добавлено к недельному бюджету за счёт неиспользованного на прошлой неделе, до 30%; null — перенос не применяется или данных нет) — деньги в нём тоже в валюте аккаунта, а сам объект BiddingStrategy в этом виде принимает set_campaign_strategy.",
       inputSchema: {
         ids: z.array(z.number().int()).optional().describe("Фильтр по id кампаний."),
-        types: z.array(z.enum(CAMPAIGN_TYPES)).optional().describe("Фильтр по типам кампаний."),
-        states: z.array(z.enum(CAMPAIGN_STATES)).optional().describe("Фильтр по состояниям кампаний."),
-        statuses: z
-          .array(z.enum(CAMPAIGN_STATUSES))
+        types: lenientEnumArray(CAMPAIGN_TYPES, { aliases: TYPE_ALIASES }).optional().describe("Фильтр по типам кампаний."),
+        states: lenientEnumArray(CAMPAIGN_STATES, { aliases: STATE_ALIASES })
+          .optional()
+          .describe("Фильтр по состояниям кампаний (ON — идут показы, SUSPENDED — остановлена)."),
+        statuses: lenientEnumArray(CAMPAIGN_STATUSES, { aliases: STATUS_ALIASES })
           .optional()
           .describe("Фильтр по статусам модерации."),
-        fieldNames: z
-          .array(z.enum(CAMPAIGN_FIELDS))
+        fieldNames: lenientEnumArray([...CAMPAIGN_FIELDS, ...STRATEGY_READ_FIELDS], { aliases: FIELD_ALIASES, hint: FIELD_HINT })
           .optional()
-          .describe("Какие поля кампании вернуть. Стратегия здесь не запрашивается — для неё strategy: true."),
+          .describe("Какие поля кампании вернуть. Поля стратегии (BiddingStrategy, PriorityGoals, …) приходят в блоке TextCampaign/UnifiedCampaign; все сразу — strategy: true."),
         strategy: z
           .boolean()
           .optional()
@@ -127,14 +155,17 @@ export function registerCampaignTools(server: McpServer, client: YandexDirectCli
           States: states?.length ? states : undefined,
           Statuses: statuses?.length ? statuses : undefined,
         });
+        const campaignFields = fieldNames?.filter((f) => !STRATEGY_FIELD_SET.has(f)) ?? [];
+        const strategyFields = strategy ? STRATEGY_READ_FIELDS : fieldNames?.filter((f) => STRATEGY_FIELD_SET.has(f)) ?? [];
         const params: Record<string, unknown> = {
           SelectionCriteria: selection,
-          FieldNames: fieldNames?.length ? fieldNames : DEFAULT_FIELDS,
+          // Only strategy fields asked: the ids and types still tell the campaigns apart.
+          FieldNames: campaignFields.length ? campaignFields : strategyFields.length && fieldNames?.length ? ["Id", "Name", "Type"] : DEFAULT_FIELDS,
         };
-        if (strategy) {
+        if (strategyFields.length) {
           // Both blocks may be asked for at once: each campaign answers only its own (checked live).
-          params.TextCampaignFieldNames = STRATEGY_READ_FIELDS;
-          params.UnifiedCampaignFieldNames = STRATEGY_READ_FIELDS;
+          params.TextCampaignFieldNames = strategyFields;
+          params.UnifiedCampaignFieldNames = strategyFields;
         }
         const page = buildPage(limit, offset);
         if (page) params.Page = page;

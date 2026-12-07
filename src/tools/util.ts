@@ -65,6 +65,89 @@ export const V501_ROUTE_NOTE = "Запрос идёт в API v501, в песоч
 /** Appended to the description of every parameter that takes ad ids. */
 export const AD_ID_HINT = "Длинный id (приходит в ответах строкой) передавать строкой как есть.";
 
+const canon = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+/** The value closest to what was sent: a typo, or one name containing the other. */
+export function nearest<V extends string>(received: string, values: readonly V[]): V | undefined {
+  const key = canon(received);
+  if (key.length < 3) return undefined;
+  let best: V | undefined;
+  let bestDistance = Infinity;
+  for (const value of values) {
+    const candidate = canon(value);
+    const edits = editDistance(key, candidate);
+    const contained = candidate.includes(key) || key.includes(candidate);
+    const d = contained ? Math.min(edits, 1 + Math.abs(candidate.length - key.length) / 100) : edits;
+    if (d < bestDistance) [best, bestDistance] = [value, d];
+  }
+  return bestDistance <= Math.max(1, Math.floor(key.length / 3)) ? best : undefined;
+}
+
+export interface LenientOptions<V extends string> {
+  /** Other spellings of a value; an array expands one name into several (array parameters only). */
+  aliases?: Record<string, V | readonly V[]>;
+  /** Appended to the error for a value that is still unknown. */
+  hint?: string | ((received: string) => string | undefined);
+}
+
+/**
+ * Maps what a model sent onto the enum: case, separators (`campaign_id`, `text campaign`) and
+ * the listed aliases. Unknown values pass through for the schema to reject.
+ */
+export function enumResolver<V extends string>(
+  values: readonly V[],
+  aliases: LenientOptions<V>["aliases"] = {},
+): (value: unknown) => unknown {
+  const index = new Map<string, V | readonly V[]>();
+  for (const [alias, target] of Object.entries(aliases)) index.set(canon(alias), target);
+  for (const value of values) index.set(canon(value), value);
+  return (value) => (typeof value === "string" ? index.get(canon(value)) ?? value : value);
+}
+
+/**
+ * The message opens with the value that was sent and carries no quotes: the askads gateway
+ * journals an error up to the first quote, and zod's own text ("Expected 'A' | …") hid what
+ * the model had actually passed. The full list of values stays in the issue's `options`.
+ */
+function enumError<V extends string>(values: readonly V[], opts: LenientOptions<V>): z.ZodErrorMap {
+  return (issue, ctx) => {
+    if (issue.code !== z.ZodIssueCode.invalid_enum_value) return { message: ctx.defaultError };
+    const received = String(issue.received);
+    const close = nearest(received, values);
+    const hint = typeof opts.hint === "function" ? opts.hint(received) : opts.hint;
+    return { message: `Нет значения ${received}${close ? ` — возможно, ${close}` : ""}.${hint ? ` ${hint}` : ""}` };
+  };
+}
+
+/**
+ * An enum parameter that forgives spelling. The JSON schema clients see is still the plain
+ * enum; only the parsing is wider. A factory for the same reason as isoDate.
+ */
+export function lenientEnum<const T extends readonly [string, ...string[]]>(values: T, opts: LenientOptions<T[number]> = {}) {
+  return z.preprocess(enumResolver(values, opts.aliases), z.enum(values, { errorMap: enumError(values, opts) }));
+}
+
+/** {@link lenientEnum} for an array parameter: aliases may expand, duplicates collapse. */
+export function lenientEnumArray<const T extends readonly [string, ...string[]]>(values: T, opts: LenientOptions<T[number]> = {}) {
+  const resolve = enumResolver(values, opts.aliases);
+  return z.preprocess(
+    (list) => (Array.isArray(list) ? [...new Set(list.flatMap(resolve))] : list),
+    z.array(z.enum(values, { errorMap: enumError(values, opts) })),
+  );
+}
+
 export function ok(data: unknown): CallToolResult {
   // Compact JSON (no indent): the consumer is an LLM, pretty-printing only burns tokens.
   // `JSON.stringify(undefined)` is `undefined` (not a string) — guard it so we never emit
