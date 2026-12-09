@@ -41,11 +41,11 @@
 |---|---|
 | [![Подключение в Claude Code](https://share.gistrec.cloud/askads-mcp/terminal-direct-claude.gif)](https://share.gistrec.cloud/askads-mcp/terminal-direct-claude.mp4) | [![Подключение в Codex](https://share.gistrec.cloud/askads-mcp/terminal-direct-codex.gif)](https://share.gistrec.cloud/askads-mcp/terminal-direct-codex.mp4) |
 
-По URL в браузере — коннектор AskAds (Директ, Метрика и Вебмастер вместе, только чтение):
+По URL в браузере — коннектор AskAds (Директ, Метрика и Вебмастер вместе, только чтение, видео без звука):
 
 | ChatGPT | Claude |
 |---|---|
-| [![Подключение в ChatGPT](https://share.gistrec.cloud/askads-mcp/chatgpt.gif)](https://share.gistrec.cloud/askads-mcp/chatgpt.mp4) | [![Подключение в Claude](https://share.gistrec.cloud/askads-mcp/claude.gif)](https://share.gistrec.cloud/askads-mcp/claude.mp4) |
+| [![Подключение в ChatGPT](https://share.gistrec.cloud/askads-mcp/web-chatgpt-direct.gif)](https://share.gistrec.cloud/askads-mcp/web-chatgpt-direct.mp4) | [![Подключение в Claude](https://share.gistrec.cloud/askads-mcp/web-claude-direct.gif)](https://share.gistrec.cloud/askads-mcp/web-claude-direct.mp4) |
 
 Все видео на одной странице: [share.gistrec.cloud/askads-mcp](https://share.gistrec.cloud/askads-mcp/index.html).
 
@@ -68,15 +68,22 @@
 
 ### Анализ без самостоятельного получения токена — по URL
 
-Удалённый сервер `https://mcp.askads.ru/mcp` подключается через приложение, которое поддерживает MCP по URL. Войдите в Яндекс в браузере и подтвердите доступ: токен не нужно передавать в конфиг. Этот вариант предназначен только для чтения — статистики, аудита и просмотра объектов; он не меняет настройки рекламы.
+Удалённый сервер Ask Ads подключается в приложениях, которые поддерживают MCP по URL. Токен не нужно передавать в конфиг: при подключении откроется страница Ask Ads — войдите, подключите кабинет Директа и разрешите доступ. Этот вариант предназначен только для чтения — статистики, аудита и просмотра объектов; он не меняет настройки рекламы. Вместе с Директом в нём доступны Яндекс Метрика и Вебмастер.
+
+| Приложение | Где добавить | URL сервера |
+|---|---|---|
+| ChatGPT | **Плагины → Добавить → Пользовательский сервер MCP** | `https://mcp.askads.cloud/yandex` |
+| Claude | **Plugins → Add → Add custom connector** | `https://mcp.askads.ru/yandex` |
+
+Пошагово — в [видео выше](#видео-подключение-за-минуту).
 
 В Claude Code можно добавить его командой:
 
 ```bash
-claude mcp add --transport http yandex-direct https://mcp.askads.ru/mcp
+claude mcp add --transport http yandex-direct https://mcp.askads.ru/yandex
 ```
 
-После подключения откройте `/mcp` и пройдите авторизацию. В остальных поддерживающих HTTP MCP приложениях добавьте тот же URL через интерфейс приложения.
+После подключения откройте `/mcp` и пройдите авторизацию. В остальных поддерживающих HTTP MCP приложениях добавьте `https://mcp.askads.ru/yandex` через интерфейс приложения.
 
 ### Полный доступ — локально через `npx`
 
