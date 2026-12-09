@@ -73,7 +73,7 @@
 | Приложение | Где добавить | URL сервера |
 |---|---|---|
 | ChatGPT | **Плагины → Добавить → Пользовательский сервер MCP** | `https://mcp.askads.ru/yandex` |
-| Claude | **Plugins → Add → Add custom connector** | `https://mcp.askads.ru/yandex` |
+| Claude | **Плагины → Добавить → Добавить пользовательский коннектор** (в английском интерфейсе: Plugins → Add → Add custom connector) | `https://mcp.askads.ru/yandex` |
 
 Пошагово — в [видео выше](#видео-подключение-за-минуту).
 
