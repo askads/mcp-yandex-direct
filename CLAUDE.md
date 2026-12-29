@@ -123,6 +123,9 @@ Before changing the tool registry, read [the MCP capability documentation contra
 
 ## Releasing
 
+Before a full or partial release, read `~/.claude/skills/release-mcp/SKILL.md`.
+For a registry-only update, use the published tag's `server.json` and section 7 of the skill.
+
 Keep the version in sync across **all** channels in one go — publishing to npm alone silently
 drifts from the rest (`git push --follow-tags` pushes the tag but does **not** create a GitHub
 Release; the registry is immutable per version, so even a metadata-only change needs a bump):
@@ -135,3 +138,19 @@ Release; the registry is immutable per version, so even a metadata-only change n
 5. **Official MCP registry:** `mcp-publisher publish`.
 
 See [docs/PUBLISHING.md](docs/PUBLISHING.md) for the registry details.
+
+### ChatGPT: AskAds — Yandex
+
+The ChatGPT catalog scans `https://mcp.askads.cloud/yandex`, not this npm package.
+When a tool, schema, description, annotation or server instruction changes, check what
+the AskAds gateway exposes to the reviewer demo account. If the gateway still needs a
+change or deployment, report that dependency. Do not rescan the old server.
+
+After deployment, compare the affected tools and instructions with **AskAds — Yandex →
+MCP** at [OpenAI Plugins](https://platform.openai.com/plugins). Compare names and schemas,
+not the count from `/api/health/mcp`. Report any differences and propose **Rescan** and
+a plugin update. If nothing visible changed, say why no update is needed.
+
+For a plugin release, use `chatgpt-plugins/askads-yandex/` in the AskAds repository.
+Version it independently, check the scan and demo review cases, and distinguish
+**In review** from **Published**. Verify the affected tools in a new chat after publication.
