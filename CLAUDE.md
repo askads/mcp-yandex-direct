@@ -148,8 +148,12 @@ change or deployment, report that dependency. Do not rescan the old server.
 
 After deployment, compare the affected tools and instructions with **AskAds — Yandex →
 MCP** at [OpenAI Plugins](https://platform.openai.com/plugins). Compare names and schemas,
-not the count from `/api/health/mcp`. Report any differences and propose **Rescan** and
-a plugin update. If nothing visible changed, say why no update is needed.
+not the count from `/api/health/mcp`. If the catalog is stale, run **Rescan**. Reload
+and verify the expected live tool list, **Published** status and no scan findings.
+If these checks pass, tool changes alone need no new ZIP, version or review.
+Test the affected tools in a fresh ChatGPT chat with the public plugin and the demo
+account. Match the replies to successful gateway calls. Disconnect and revoke any
+temporary grant. Report any failed checks rather than assuming a rescan succeeded.
 
 For a plugin release, use `chatgpt-plugins/askads-yandex/` in the AskAds repository.
 Version it independently, check the scan and demo review cases, and distinguish
