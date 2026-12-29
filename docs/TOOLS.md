@@ -30,6 +30,7 @@
 | Инструмент | Что делает |
 | --- | --- |
 | `list_campaigns` / `create_text_campaign` / `update_campaign` / `campaign_action` | Список, создание (недельный бюджет — только у автостратегии в `biddingStrategy`), обновление (имя, дата окончания, **минус-слова**; бюджет — `set_campaign_strategy`), приостановка/возобновление/архив/удаление. Дневного бюджета `DailyBudget` у API больше нет. |
+| `duplicate_campaign` | Копия кампании в том же кабинете: `campaignId` и новое `name`. Не запускает показы и не отправляет объявления на модерацию. |
 | `update_negative_keywords` | Минус-фразы кампании или группы: `add` / `remove` (читает текущий список и пишет объединённый), `replace`, `clear` (отправляет `null`). Ответ: `before` / `after`, что добавлено или удалено. |
 | `update_excluded_sites` | Запрещённые площадки РСЯ кампании (`ExcludedSites`): `add` / `remove` (читает текущий список и пишет объединённый), `replace`, `clear` (отправляет `null`). Домены, id приложений, названия внешних сетей; до 1000 на кампанию. |
 | `set_campaign_strategy` | Стратегия текстовой кампании или ЕПК: объект `BiddingStrategy` `{Search, Network}` в формате API, деньги в валюте аккаунта. Недельный бюджет — часть стратегии (автостратегии — `WeeklySpendLimit` в структуре параметров; ручные ставки — `HighestPosition.WeeklySpendLimit`, только у ЕПК). Тип кампании и обёртку (`TextCampaign` / `UnifiedCampaign`) определяет сам; возвращает `previous`. Текущая стратегия — `list_campaigns` с `strategy: true`. |
@@ -54,6 +55,7 @@
 | `get_callouts` / `add_callouts` / `delete_callouts` | Уточнения: до 25 символов, не более 1000 за вызов. |
 | `get_ad_images` / `get_ad_videos` / `get_creatives` | Чтение библиотек изображений / видео / креативов. |
 | `upload_ad_image` | Загрузка изображения (по URL или base64) в библиотеку, возвращает `AdImageHash` для объявления. |
+| `upload_ad_video` | Загрузка готового ролика по ссылке. Передайте строковый `Id` в `get_ad_videos` и дождитесь `READY`. |
 
 ## Статистика и универсальный вызов
 
