@@ -22,6 +22,7 @@ function readVersion(): string {
 import { registerAuthTools } from "./tools/auth.js";
 import { registerAccountTools } from "./tools/account.js";
 import { registerCampaignTools } from "./tools/campaigns.js";
+import { registerDuplicateTools } from "./tools/duplicate.js";
 import { registerAdGroupTools } from "./tools/adGroups.js";
 import { registerAdTools } from "./tools/ads.js";
 import { registerKeywordTools } from "./tools/keywords.js";
@@ -45,7 +46,8 @@ import { registerStrategyTools } from "./tools/strategy.js";
  */
 const INSTRUCTIONS =
   "API Яндекс Директа v5 — это рекламный кабинет одного рекламодателя: поиск и сети, а не " +
-  "веб-аналитика Метрики. Новые кампании и объявления создаются только текстовыми, но объекты " +
+  "веб-аналитика Метрики. duplicate_campaign создаёт черновик без запуска. С нуля можно создать " +
+  "текстовую кампанию и текстовые объявления. Объекты " +
   "любого типа (смарт, динамические, CPM, единая перформанс-кампания) можно получать списком, " +
   "переименовывать, останавливать, архивировать и удалять по id; бюджет у Директа недельный и " +
   "является частью стратегии (set_campaign_strategy — текстовые кампании и ЕПК); всё остальное — " +
@@ -149,6 +151,7 @@ async function main(): Promise<void> {
   registerAccountTools(server, client);
   registerClientTools(server, client);
   registerCampaignTools(server, client);
+  registerDuplicateTools(server, client);
   registerAdGroupTools(server, client);
   registerAdTools(server, client);
   registerKeywordTools(server, client);

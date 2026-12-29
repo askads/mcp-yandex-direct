@@ -1,5 +1,7 @@
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import dns from "node:dns/promises";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
+import { BlockList, isIP } from "node:net";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { YandexDirectClient } from "../client.js";
@@ -47,23 +49,47 @@ export function registerMediaTools(server: McpServer, client: YandexDirectClient
       title: "Видео объявлений",
       annotations: READ_ONLY,
       description:
-        "Читает видео из библиотеки видео по id (API требует id). Загрузка идёт через raw_request (advideos/add).",
+        "Проверяет обработку видео по Id из upload_ad_video: NEW, CONVERTING, READY или ERROR. API v501, вне песочницы.",
       inputSchema: {
-        ids: z.array(z.number().int()).min(1).describe("Id видео (обязательны по требованию API)."),
+        ids: z.array(z.union([z.string().min(1), z.number().int().safe()])).min(1).max(10)
+          .describe("От 1 до 10 идентификаторов видео. Передавайте строки из AddResults без изменений."),
         limit: z.number().int().min(1).max(MAX_TOOL_LIMIT).optional().describe("Максимум объектов на страницу."),
         offset: z.number().int().min(0).optional().describe("Смещение постраничной выдачи."),
       },
     },
     async ({ ids, limit, offset }) => {
       try {
-        const params: Record<string, unknown> = {
-          SelectionCriteria: { Ids: ids },
-          FieldNames: ["Id", "Name", "Status"],
-        };
-        const page = buildPage(limit, offset);
-        if (page) params.Page = page;
-        const result = await client.call("advideos", "get", params);
+        const result = await client.call("advideos", "get", {
+          SelectionCriteria: { Ids: ids.map(String) },
+          FieldNames: ["Id", "Status"],
+          Page: buildPage(limit ?? ids.length, offset),
+        }, { apiVersion: "v501" });
         return ok(result);
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "upload_ad_video",
+    {
+      title: "Загрузить видео",
+      annotations: WRITE_CREATE,
+      description:
+        "Директ загрузит видео по публичной HTTPS-ссылке. Возвращает строковый AddResults[].Id: проверьте обработку через get_ad_videos до статуса READY. Креатив не создаёт и объявление не меняет. API v501, вне песочницы.",
+      inputSchema: {
+        url: z.string().url().describe("Прямая публичная HTTPS-ссылка на видео без авторизации."),
+      },
+    },
+    async ({ url }) => {
+      try {
+        const target = new URL(url);
+        if (target.protocol !== "https:") throw new Error("Для видео нужна публичная HTTPS-ссылка.");
+        await publicAddresses(target);
+        return okOrPartial(await client.call("advideos", "add", {
+          AdVideos: [{ Url: target.href }],
+        }, { apiVersion: "v501" }));
       } catch (e) {
         return fail(e);
       }
@@ -151,124 +177,102 @@ function isBlockedV4(ip: string): boolean {
     (a === 100 && b >= 64 && b <= 127) || // CGNAT
     (a === 169 && b === 254) || // link-local, incl. cloud metadata 169.254.169.254
     (a === 172 && b >= 16 && b <= 31) || // RFC1918
-    (a === 192 && b === 168) // RFC1918
+    (a === 192 && b === 168) ||
+    ip.startsWith("192.0.0.") ||
+    ip.startsWith("192.0.2.") ||
+    ip.startsWith("192.88.99.") ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    ip.startsWith("198.51.100.") ||
+    ip.startsWith("203.0.113.") ||
+    a >= 224
   );
 }
 
-/**
- * True for addresses a model-supplied image URL must never reach: private, loopback,
- * link-local and their IPv6 forms (::1, ULA fc00::/7, link-local fe80::/10, IPv4-mapped).
- * Anything that is not a parseable IP is blocked too — better a false positive than a
- * blind SSRF probe of the internal network.
- */
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+const reservedV6 = new BlockList();
+reservedV6.addSubnet("2001::", 23, "ipv6");
+reservedV6.addSubnet("2001:db8::", 32, "ipv6");
+reservedV6.addSubnet("2002::", 16, "ipv6");
+reservedV6.addSubnet("3fff::", 20, "ipv6");
+
 export function isBlockedAddress(ip: string): boolean {
-  const zoneless = ip.split("%")[0]; // fe80::1%en0 → fe80::1
-  if (isIP(zoneless) === 4) return isBlockedV4(zoneless);
-  if (isIP(zoneless) !== 6) return true;
-  const lower = zoneless.toLowerCase();
-  if (lower === "::" || lower === "::1") return true; // unspecified / loopback
-  const mapped = lower.match(/^::ffff:(.+)$/); // IPv4-mapped: dotted or two hex groups
-  if (mapped) {
-    const rest = mapped[1];
-    if (rest.includes(".")) return isBlockedV4(rest);
-    const groups = rest.split(":");
-    if (groups.length === 2) {
-      const hi = parseInt(groups[0], 16);
-      const lo = parseInt(groups[1], 16);
-      return isBlockedV4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
-    }
-    return true;
-  }
-  if (/^f[cd]/.test(lower)) return true; // fc00::/7 unique-local
-  if (/^fe[89ab]/.test(lower)) return true; // fe80::/10 link-local
-  return false;
+  if (isIP(ip) === 4) return isBlockedV4(ip);
+  return isIP(ip) !== 6 || !globalV6.check(ip, "ipv6") || reservedV6.check(ip, "ipv6");
 }
 
-/**
- * Rejects a URL whose scheme is not http(s) or whose host resolves to a blocked
- * address. Hostnames are resolved via DNS and EVERY returned address must be public
- * (one private A-record is enough to refuse). The fetch afterwards re-resolves on its
- * own — a DNS-rebinding TOCTOU window remains, which is accepted for this tool.
- */
-async function assertPublicImageUrl(u: URL): Promise<void> {
-  if (u.protocol !== "http:" && u.protocol !== "https:") {
-    throw new Error(`URL изображения должен быть http(s), получен "${u.protocol}"`);
+async function publicAddresses(target: URL) {
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new Error("URL должен быть http(s).");
   }
-  const host = u.hostname; // for IPv6 literals the brackets are already stripped
-  let addresses: string[];
-  if (isIP(host)) {
-    addresses = [host];
-  } else {
-    try {
-      addresses = (await lookup(host, { all: true })).map((a) => a.address);
-    } catch {
-      throw new Error("Не удалось разрешить хост из url изображения — нужен публичный http(s)-адрес.");
-    }
+  if (target.username || target.password) throw new Error("URL не должен содержать логин или пароль.");
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(host);
+  const addresses = family ? [{ address: host, family }] : await dns.lookup(host, { all: true }).catch(() => {
+    throw new Error("Не удалось разрешить хост — нужен публичный http(s)-адрес.");
+  });
+  if (!addresses.length || addresses.some(({ address }) => isBlockedAddress(address))) {
+    throw new Error("URL указывает на приватный или служебный адрес — допускаются только публичные хосты.");
   }
-  if (addresses.length === 0 || addresses.some(isBlockedAddress)) {
-    throw new Error(
-      "url изображения указывает на приватный или служебный адрес — допускаются только публичные http(s)-хосты.",
-    );
-  }
+  return addresses;
 }
 
-/**
- * Fetches an image URL and returns its bytes as base64 for adimages/add. Guards a
- * user-supplied URL against SSRF and abuse: only http(s), only public addresses
- * (checked on EVERY redirect hop — redirects are followed manually), the response
- * must look like an image, a timeout bounds a hung/drip-feed download, and the size
- * is checked against Yandex's 10 MB limit — first against Content-Length (fail fast)
- * and again against the actual bytes (a lying/absent header can't slip through).
- */
+async function requestImage(target: URL, signal: AbortSignal): Promise<IncomingMessage> {
+  const addresses = await publicAddresses(target);
+  const transport = target.protocol === "https:" ? https : http;
+  // Preserve Host and TLS SNI but connect only to addresses checked for this hop.
+  const options: http.RequestOptions = {
+    signal,
+    agent: false,
+    lookup: (_host, opts, done) => {
+      if (opts.all) done(null, addresses);
+      else done(null, addresses[0].address, addresses[0].family);
+    },
+  };
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    transport.get(target, options, resolve).on("error", reject);
+  });
+}
+
 async function fetchImageBase64(url: string): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
-  try {
-    let target = new URL(url);
-    let res: Response;
-    for (let hop = 0; ; hop++) {
-      await assertPublicImageUrl(target);
-      res = await fetch(target, { signal: controller.signal, redirect: "manual" });
-      if ([301, 302, 303, 307, 308].includes(res.status)) {
-        const location = res.headers.get("Location");
+  const signal = AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS);
+  let target = new URL(url);
+  for (let hop = 0; ; hop++) {
+    const res = await requestImage(target, signal);
+    try {
+      const status = res.statusCode!;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = res.headers.location;
         if (!location || hop >= MAX_REDIRECTS) {
           throw new Error("Не удалось скачать изображение: слишком длинная или некорректная цепочка перенаправлений.");
         }
-        void res.body?.cancel().catch(() => {});
-        target = new URL(location, target);
+        const next = new URL(location, target);
+        if (target.protocol === "https:" && next.protocol !== "https:") {
+          throw new Error("Перенаправление с HTTPS допускается только на HTTPS.");
+        }
+        target = next;
         continue;
       }
-      break;
+      if (status < 200 || status >= 300) throw new Error(`Не удалось скачать изображение: HTTP ${status}.`);
+      const contentType = (res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      if (contentType && !contentType.startsWith("image/") && contentType !== "application/octet-stream") {
+        throw new Error(`url отдал не изображение (Content-Type ${contentType}) — нужен image/*.`);
+      }
+      const tooLarge = "Изображение больше лимита 10 МБ.";
+      if (Number(res.headers["content-length"]) > MAX_IMAGE_BYTES) throw new Error(tooLarge);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of res) {
+        size += chunk.length;
+        if (size > MAX_IMAGE_BYTES) throw new Error(tooLarge);
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks, size).toString("base64");
+    } catch (err) {
+      if (signal.aborted) throw new Error(`Скачивание изображения превысило таймаут ${IMAGE_FETCH_TIMEOUT_MS} мс`);
+      throw err;
+    } finally {
+      res.destroy();
     }
-    if (!res.ok) {
-      throw new Error(`Не удалось скачать изображение: HTTP ${res.status}.`);
-    }
-    // Junk guard, not a security boundary (Yandex validates the actual bytes): an
-    // explicit non-image Content-Type is rejected; a missing header or octet-stream
-    // (common for object storages) is allowed through.
-    const contentType = (res.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
-    if (contentType && !contentType.startsWith("image/") && contentType !== "application/octet-stream") {
-      throw new Error(`url отдал не изображение (Content-Type ${contentType}) — нужен image/*.`);
-    }
-    const declared = Number(res.headers.get("Content-Length"));
-    if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
-      throw new Error(
-        `Изображение весит ${declared} байт — больше лимита ${MAX_IMAGE_BYTES} байт (10 МБ).`,
-      );
-    }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_IMAGE_BYTES) {
-      throw new Error(
-        `Изображение весит ${bytes.length} байт — больше лимита ${MAX_IMAGE_BYTES} байт (10 МБ).`,
-      );
-    }
-    return bytes.toString("base64");
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`Скачивание изображения превысило таймаут ${IMAGE_FETCH_TIMEOUT_MS} мс`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }

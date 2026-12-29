@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { registerAuthTools } from "./auth.js";
 import { registerAccountTools } from "./account.js";
 import { registerCampaignTools } from "./campaigns.js";
+import { registerDuplicateTools } from "./duplicate.js";
 import { registerAdGroupTools } from "./adGroups.js";
 import { registerAdTools } from "./ads.js";
 import { registerKeywordTools } from "./keywords.js";
@@ -36,6 +37,7 @@ function collectAnnotations(): Record<string, Annotations | undefined> {
     (server: unknown, client: unknown) => registerAuthTools(server as any, client as any, {} as any),
     registerAccountTools,
     registerCampaignTools,
+    registerDuplicateTools,
     registerAdGroupTools,
     registerAdTools,
     registerKeywordTools,
@@ -120,7 +122,7 @@ test("create/add/upload tools are non-destructive, non-idempotent writes", () =>
   const creates = [
     "create_text_campaign", "create_ad_group", "create_text_ad", "add_keywords",
     "add_bid_modifier", "create_sitelinks_set", "add_callouts",
-    "upload_ad_image",
+    "upload_ad_image", "upload_ad_video", "duplicate_campaign",
   ];
   for (const name of creates) {
     assert.equal(ANN[name]?.readOnlyHint, false, `${name} should not be readOnly`);
