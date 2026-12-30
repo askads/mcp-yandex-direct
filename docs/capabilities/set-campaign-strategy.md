@@ -42,6 +42,8 @@ JSON: `campaignType`, `previous` — стратегия до изменения 
 
 - Внутри структуры параметров непереданные поля той же стратегии сохраняют текущие значения (проверено вживую на ЕПК).
 - Совместимость проверяет API: автостратегия на поиске ⇒ в сетях только `NETWORK_DEFAULT` или `SERVING_OFF`; автостратегия в сетях ⇒ на поиске `SERVING_OFF`.
+- `MAXIMUM_VISIBILITY` (максимум видимости в Поиске) есть только у ЕПК и только на поиске, в сетях с ней допустим только `SERVING_OFF`. Параметры: `{"BiddingStrategyType": "MAXIMUM_VISIBILITY", "MaximumVisibility": {"WeeklySpendLimit": 5000, "BidCeiling": 40}}`.
+- `MAX_PROFIT` и `PAY_FOR_CONVERSION_MAX_PROFIT` API требует передавать одновременно с `PriorityGoals`, где `Value` — маржа с конверсии. Инструмент цели не отправляет, поэтому включайте эти стратегии через `raw_request` (деньги там в микроединицах).
 - Конверсионные стратегии требуют `GoalId` цели Метрики и счётчик на кампании; стратегии `*_MULTIPLE_GOALS` берут цели из `PriorityGoals`.
 - `PriorityGoals`, `CounterIds`, `AttributionModel`, кампании других типов и кампании в пакетной стратегии — через `raw_request`.
 - Минимумы бюджета и ставок — `get_dictionaries` → `Currencies`.
