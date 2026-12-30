@@ -99,8 +99,12 @@ export function registerStrategyTools(server: McpServer, client: YandexDirectCli
         "Передаются обе стороны, search и network. Внутри структуры параметров непереданные поля той же стратегии " +
         "сохраняют текущие значения (проверено вживую на ЕПК). PriorityGoals, CounterIds и AttributionModel " +
         "этим инструментом не меняются (raw_request). Правила API: автостратегия на поиске ⇒ в сетях только " +
-        "NETWORK_DEFAULT или SERVING_OFF; автостратегия в сетях ⇒ на поиске SERVING_OFF. Конверсионные стратегии " +
+        "NETWORK_DEFAULT или SERVING_OFF; автостратегия в сетях ⇒ на поиске SERVING_OFF. MAXIMUM_VISIBILITY " +
+        "(максимум видимости в Поиске; {MaximumVisibility: {WeeklySpendLimit, BidCeiling}}) есть только у ЕПК и только " +
+        "на поиске, в сетях с ней допустим только SERVING_OFF. Конверсионные стратегии " +
         "требуют GoalId цели Метрики и счётчик на кампании; стратегии *_MULTIPLE_GOALS берут цели из PriorityGoals. " +
+        "MAX_PROFIT и PAY_FOR_CONVERSION_MAX_PROFIT API требует передавать одновременно с PriorityGoals, где Value — маржа " +
+        "с конверсии: включать их через raw_request campaigns.update (деньги там в микроединицах), а не этим инструментом. " +
         "Минимумы бюджета и ставок — get_dictionaries → Currencies. Смена типа стратегии перезапускает её " +
         "обучение. Кампании других типов и кампании в пакетной стратегии — через raw_request." +
         ` ${V501_ROUTE_NOTE}`,

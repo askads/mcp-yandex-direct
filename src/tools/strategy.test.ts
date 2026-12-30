@@ -127,6 +127,19 @@ test("manual bids: HighestPosition.WeeklySpendLimit goes to micros, previous com
   assert.equal(out.previous.Search.HighestPosition.WeeklySpendLimit, 2000);
 });
 
+test("MAXIMUM_VISIBILITY: weekly budget and bid ceiling go to micros under UnifiedCampaign", async () => {
+  const { calls, run } = harness(UNIFIED);
+  await run({
+    id: 7,
+    search: { BiddingStrategyType: "MAXIMUM_VISIBILITY", MaximumVisibility: { WeeklySpendLimit: 5000, BidCeiling: 40 } },
+    network: { BiddingStrategyType: "SERVING_OFF" },
+  });
+  assert.deepEqual(calls[1].params.Campaigns[0].UnifiedCampaign.BiddingStrategy.Search, {
+    BiddingStrategyType: "MAXIMUM_VISIBILITY",
+    MaximumVisibility: { WeeklySpendLimit: 5_000_000_000, BidCeiling: 40_000_000 },
+  });
+});
+
 test("other campaign types and package strategies are refused without a write", async () => {
   for (const getResult of [
     { Campaigns: [{ Id: 7, Type: "SMART_CAMPAIGN" }] },

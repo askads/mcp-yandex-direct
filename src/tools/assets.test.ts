@@ -80,6 +80,20 @@ test("create_sitelinks_set: values over the API limits are rejected by the schem
   assert.equal(calls.length, 0);
 });
 
+test("create_sitelinks_set: characters the API bans are rejected in title and description, not in href", () => {
+  const { schemas } = harness();
+  const accepts = (sitelink: Record<string, string>) =>
+    schemas.create_sitelinks_set.safeParse({ sitelinks: [sitelink] }).success;
+  for (const char of ["!", "?", "[", "]", "\n", "\r"]) {
+    assert.equal(accepts({ title: `Скидки${char}` }), false, JSON.stringify(char));
+    assert.equal(accepts({ title: "Скидки", description: `До 50%${char}` }), false, JSON.stringify(char));
+  }
+  assert.equal(
+    accepts({ title: "Цены, акции — «Лето»", description: "До 50% (август).", href: "https://x.test/?a[]=1" }),
+    true,
+  );
+});
+
 test("delete_sitelinks passes ids in SelectionCriteria", async () => {
   const { calls, tools } = harness();
   await tools.delete_sitelinks({ ids: [7] });

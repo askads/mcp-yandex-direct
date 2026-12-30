@@ -3,6 +3,10 @@ import { z } from "zod";
 import type { YandexDirectClient } from "../client.js";
 import { buildPage, compact, fail, MAX_TOOL_LIMIT, ok, okOrPartial, READ_ONLY, WRITE_CREATE, WRITE_DELETE } from "./util.js";
 
+/** sitelinks.add bans these in Title and Description; emoji are banned too, but only the API checks them. */
+const SITELINK_TEXT = /^[^!?[\]\r\n]*$/;
+const SITELINK_TEXT_ERROR = "Символы «!», «?», «[», «]» и перенос строки в быстрых ссылках запрещены";
+
 export function registerAssetTools(server: McpServer, client: YandexDirectClient): void {
   server.registerTool(
     "get_sitelinks",
@@ -40,18 +44,27 @@ export function registerAssetTools(server: McpServer, client: YandexDirectClient
       title: "Создать набор быстрых ссылок",
       annotations: WRITE_CREATE,
       description:
-        "Создаёт набор быстрых ссылок (1–8 штук). Лимиты API: текст ссылки до 30 символов, описание до 60, URL до 1024 (с протоколом и доменом); длиннее API отвечает «Превышена допустимая длина», поэтому сокращать заранее. Наборы неизменяемы — чтобы поменять ссылки, нужно создать новый набор и переназначить его объявлению.",
+        "Создаёт набор быстрых ссылок (1–8 штук). Лимиты API: текст ссылки до 30 символов, описание до 60, URL до 1024 (с протоколом и доменом); длиннее API отвечает «Превышена допустимая длина», поэтому сокращать заранее. В тексте и описании ссылки запрещены «!», «?», «[», «]», перенос строки и эмодзи. Наборы неизменяемы — чтобы поменять ссылки, нужно создать новый набор и переназначить его объявлению.",
       inputSchema: {
         sitelinks: z
           .array(
             z.object({
-              title: z.string().min(1).max(30).describe("Текст быстрой ссылки, до 30 символов."),
+              title: z
+                .string()
+                .min(1)
+                .max(30)
+                .regex(SITELINK_TEXT, SITELINK_TEXT_ERROR)
+                .describe("Текст быстрой ссылки, до 30 символов, без «!», «?», «[», «]», переноса строки и эмодзи."),
               href: z.string().max(1024).optional().describe("URL быстрой ссылки с протоколом и доменом, до 1024 символов."),
               description: z
                 .string()
                 .max(60)
+                .regex(SITELINK_TEXT, SITELINK_TEXT_ERROR)
                 .optional()
-                .describe("Описание быстрой ссылки, до 60 символов (показывается в расширенном формате объявления)."),
+                .describe(
+                  "Описание быстрой ссылки, до 60 символов, без «!», «?», «[», «]», переноса строки и эмодзи " +
+                    "(показывается в расширенном формате объявления).",
+                ),
             }),
           )
           .min(1)
