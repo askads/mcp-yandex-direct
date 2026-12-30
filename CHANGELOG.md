@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-30
+
 - `create_sitelinks_set` отклоняет до запроса текст и описание ссылки с символами «!», «?», «[», «]» и переносом
   строки: Директ запретил их 13.11.2026. Эмодзи тоже запрещены, их проверяет API.
 - `set_campaign_strategy`: в описании правила новых стратегий. `MAXIMUM_VISIBILITY` доступна только в ЕПК на поиске,
@@ -624,7 +626,9 @@
   `LimitedBy`), ретраи транзиентных ошибок, квота из заголовка `Units`, валидация дат и
   длин текстов.
 
-[Unreleased]: https://github.com/askads/mcp-yandex-direct/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/askads/mcp-yandex-direct/compare/v1.17.0...HEAD
+[1.17.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.16.0...v1.17.0
+[1.16.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/askads/mcp-yandex-direct/compare/v1.13.1...v1.14.0
 [1.13.1]: https://github.com/askads/mcp-yandex-direct/compare/v1.13.0...v1.13.1
